@@ -157,6 +157,67 @@ function makeRugTexture(mainHex: string): THREE.CanvasTexture {
   return tex
 }
 
+function makeWindowSkyTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas')
+  c.width = 256
+  c.height = 256
+  const ctx = c.getContext('2d')!
+  // Crisp sunlit daytime sky gradient so wiping away dark window grime reveals a bright view!
+  const sky = ctx.createLinearGradient(0, 0, 0, 256)
+  sky.addColorStop(0, '#62b4ea')
+  sky.addColorStop(0.56, '#b8e3ff')
+  sky.addColorStop(0.84, '#fff1cf')
+  sky.addColorStop(1, '#c8e3ab')
+  ctx.fillStyle = sky
+  ctx.fillRect(0, 0, 256, 256)
+
+  // Warm morning sun glow
+  const sun = ctx.createRadialGradient(204, 48, 6, 204, 48, 74)
+  sun.addColorStop(0, 'rgba(255, 252, 224, 0.96)')
+  sun.addColorStop(0.45, 'rgba(255, 240, 185, 0.48)')
+  sun.addColorStop(1, 'rgba(255, 240, 185, 0)')
+  ctx.fillStyle = sun
+  ctx.fillRect(0, 0, 256, 256)
+
+  // Fluffy white clouds
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.88)'
+  for (const [cx, cy, rx, ry] of [
+    [68, 76, 38, 16],
+    [94, 70, 26, 15],
+    [168, 114, 34, 14],
+    [194, 110, 24, 12],
+  ]) {
+    ctx.beginPath()
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2)
+    ctx.fill()
+  }
+
+  // Distant manor garden hedges near bottom sill
+  ctx.fillStyle = '#6da669'
+  ctx.beginPath()
+  ctx.moveTo(0, 256)
+  ctx.lineTo(0, 212)
+  ctx.quadraticCurveTo(64, 188, 128, 206)
+  ctx.quadraticCurveTo(192, 222, 256, 198)
+  ctx.lineTo(256, 256)
+  ctx.closePath()
+  ctx.fill()
+
+  // Subtle diagonal glass shine reflection streaks
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)'
+  ctx.lineWidth = 10
+  ctx.beginPath()
+  ctx.moveTo(26, 226)
+  ctx.lineTo(148, 26)
+  ctx.moveTo(64, 232)
+  ctx.lineTo(176, 48)
+  ctx.stroke()
+
+  const tex = new THREE.CanvasTexture(c)
+  tex.colorSpace = THREE.SRGBColorSpace
+  return tex
+}
+
 function stdMat(color: string, roughness = 0.78, metalness = 0.06): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({ color, roughness, metalness })
 }
@@ -272,6 +333,7 @@ export function buildRoom(def: RoomDef): BuiltRoom {
   group.add(chandelierLight)
 
   // ─── Sunlit Mansion Windows behind every 'window' stain ──────────────────
+  const windowSkyTex = track(makeWindowSkyTexture())
   const addWindow = (pos: readonly [number, number, number], orientation: string, width: number, height: number) => {
     const wg = new THREE.Group()
     wg.position.set(pos[0], pos[1], pos[2])
@@ -290,13 +352,13 @@ export function buildRoom(def: RoomDef): BuiltRoom {
     const frame = new THREE.Mesh(track(new THREE.BoxGeometry(width + 0.24, height + 0.24, 0.09)), creamTrimMat)
     const skyGlass = new THREE.Mesh(
       track(new THREE.PlaneGeometry(width, height)),
-      track(new THREE.MeshBasicMaterial({ color: '#fff3cf' })),
+      track(new THREE.MeshBasicMaterial({ map: windowSkyTex })),
     )
-    skyGlass.position.z = 0.05
-    const mullV = new THREE.Mesh(track(new THREE.BoxGeometry(0.06, height, 0.06)), creamTrimMat)
-    mullV.position.z = 0.06
-    const mullH = new THREE.Mesh(track(new THREE.BoxGeometry(width, 0.06, 0.06)), creamTrimMat)
-    mullH.position.z = 0.06
+    skyGlass.position.z = 0.048
+    const mullV = new THREE.Mesh(track(new THREE.BoxGeometry(0.055, height, 0.024)), creamTrimMat)
+    mullV.position.z = 0.078
+    const mullH = new THREE.Mesh(track(new THREE.BoxGeometry(width, 0.055, 0.024)), creamTrimMat)
+    mullH.position.z = 0.078
     // Drapes framing each window
     const drapeMat = track(stdMat(def.rugColor, 0.9, 0))
     const drapeL = new THREE.Mesh(track(new THREE.BoxGeometry(0.24, height + 0.4, 0.14)), drapeMat)
@@ -423,6 +485,13 @@ export function buildRoom(def: RoomDef): BuiltRoom {
   const stainById = new Map<string, WashableStain>()
   for (const sDef of def.stains) {
     const stain = new WashableStain(sDef)
+    // Seat every window stain cleanly in front of skyGlass (+0.078 off the wall) and behind the front mullions!
+    if (sDef.style === 'window') {
+      if (sDef.orientation === 'north') stain.mesh.position.z = -halfD + 0.078
+      else if (sDef.orientation === 'south') stain.mesh.position.z = halfD - 0.078
+      else if (sDef.orientation === 'west') stain.mesh.position.x = -halfW + 0.078
+      else if (sDef.orientation === 'east') stain.mesh.position.x = halfW - 0.078
+    }
     group.add(stain.mesh)
     stains.push(stain)
     stainById.set(sDef.id, stain)

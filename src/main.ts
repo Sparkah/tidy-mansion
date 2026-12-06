@@ -82,6 +82,12 @@ async function boot(): Promise<void> {
     setHandMode: mode => {
       game?.setHandMode(mode)
     },
+    toggleHeadLook: () => {
+      game?.toggleHeadLook()
+    },
+    recenterHead: () => {
+      game?.recenterHead()
+    },
     settings: patch => {
       const qualityChanged = patch.quality !== undefined && patch.quality !== save.data.quality
       save.update(patch)

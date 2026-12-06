@@ -350,16 +350,142 @@ kbd {
 .hand-toggle-btn.is-loading { border-color: var(--gold); color: var(--gold); }
 
 .hand-panel {
-  width: 214px;
+  width: 244px;
   padding: 9px 10px;
   border-radius: 13px;
-  background: rgba(24, 18, 30, 0.9);
+  background: rgba(24, 18, 30, 0.93);
   border: 2px solid rgba(94, 232, 222, 0.45);
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.42);
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 6px;
 }
+.cam-btn-row { display: flex; align-items: center; gap: 6px; }
+.help-toggle-btn {
+  height: 44px;
+  padding: 0 11px;
+  border-radius: 12px;
+  border: 2px solid rgba(255, 212, 100, 0.36);
+  background: rgba(28, 20, 34, 0.88);
+  color: var(--gold);
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.help-toggle-btn:hover,
+.help-toggle-btn.is-on {
+  border-color: var(--gold);
+  background: rgba(255, 212, 100, 0.22);
+  color: #fff6dc;
+}
+.controls-help-card {
+  width: 318px;
+  padding: 11px 13px;
+  border-radius: 13px;
+  background: rgba(22, 16, 28, 0.95);
+  border: 2px solid rgba(255, 212, 100, 0.55);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--cream);
+}
+.help-title {
+  font-family: var(--display);
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--gold);
+}
+.help-section {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 247, 234, 0.12);
+}
+.help-section b { font-size: 11px; color: var(--teal); text-transform: uppercase; letter-spacing: 0.05em; }
+.help-section kbd { font-size: 10px; min-width: 1.4em; height: 1.45em; padding: 0 4px; }
+
+.cam-live-status {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+.cam-chip {
+  padding: 4px 6px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 247, 234, 0.12);
+  color: rgba(255, 247, 234, 0.8);
+  font-size: 10px;
+  font-weight: 800;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cam-chip-mouth.is-active {
+  background: rgba(88, 224, 134, 0.25);
+  border-color: #6ce895;
+  color: #b8ffd0;
+}
+.cam-chip-head.is-active {
+  background: rgba(255, 212, 100, 0.22);
+  border-color: var(--gold);
+  color: var(--gold);
+}
+.cam-face-actions {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr;
+  gap: 5px;
+}
+.cam-mini-btn {
+  padding: 5px 6px;
+  border-radius: 7px;
+  border: 1.5px solid rgba(255, 247, 234, 0.2);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 247, 234, 0.85);
+  font-size: 10px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.cam-mini-btn:hover { border-color: var(--teal); color: #ffffff; }
+.cam-mini-btn.is-on {
+  border-color: var(--teal);
+  background: rgba(94, 232, 222, 0.2);
+  color: var(--teal);
+}
+.cam-legend {
+  list-style: none;
+  margin: 0;
+  padding: 5px 6px;
+  border-radius: 8px;
+  background: rgba(14, 10, 18, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.cam-legend li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 5px;
+  border-radius: 5px;
+  font-size: 10px;
+  color: rgba(255, 247, 234, 0.76);
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.cam-legend li b { color: var(--gold); font-weight: 800; white-space: nowrap; }
+.cam-legend li span { text-align: right; font-weight: 600; }
+.cam-legend li.is-lit {
+  background: rgba(94, 232, 222, 0.24);
+  color: #ffffff;
+}
+.cam-legend li.is-lit b { color: var(--teal); }
 .hand-mode-pills {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -614,7 +740,7 @@ input[type='range']::-webkit-slider-thumb { -webkit-appearance: none; width: 20p
   .hud-controls-tip { display: none; }
   .tool-slot { width: 64px; height: 56px; }
   .sense-btn { height: 56px; padding: 0 10px; font-size: 11px; }
-  .hand-panel { width: 176px; }
+  .hand-panel { width: 204px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }

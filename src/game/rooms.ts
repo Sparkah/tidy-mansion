@@ -324,7 +324,7 @@ export const ROOMS: readonly RoomDef[] = [
       { id: 's_stain_mud', label: 'Muddy Bootprints', style: 'mud', orientation: 'floor', pos: [2.55, 0.02, 0.45], size: [1.65, 1.25], seed: 11 },
       { id: 's_stain_coffee', label: 'Spilled Espresso', style: 'coffee', orientation: 'floor', pos: [-0.2, 0.025, -0.9], size: [1.45, 1.35], seed: 23 },
       { id: 's_stain_wall', label: 'Wall Scuff & Grime', style: 'grime', orientation: 'west', pos: [-4.25, 1.45, -1.2], size: [1.45, 1.15], seed: 37 },
-      { id: 's_stain_win', label: 'Smudged Study Window', style: 'window', orientation: 'north', pos: [-0.15, 1.78, -3.64], size: [1.55, 1.45], seed: 41 },
+      { id: 's_stain_win', label: 'Smudged Study Window', style: 'window', orientation: 'north', pos: [-0.15, 1.78, -3.622], size: [1.55, 1.45], seed: 41 },
     ],
     dusts: [
       { id: 's_dust_cobweb', label: 'Corner Cobweb', style: 'cobweb', pos: [-3.92, 2.75, -3.35], radius: 0.78, seed: 101 },
@@ -475,8 +475,8 @@ export const ROOMS: readonly RoomDef[] = [
       { id: 'p_stain_2', label: 'Spilled Tea Ring', style: 'coffee', orientation: 'floor', pos: [0.4, 0.025, 0.2], size: [1.55, 1.45], seed: 209 },
       { id: 'p_stain_3', label: 'Berry Juice Splatter', style: 'wine', orientation: 'floor', pos: [2.9, 0.02, -0.9], size: [1.5, 1.3], seed: 217 },
       { id: 'p_stain_4', label: 'Soot Smudge', style: 'soot', orientation: 'south', pos: [-0.4, 1.35, 4.94], size: [1.65, 1.2], seed: 225 },
-      { id: 'p_stain_5', label: 'Grimy West Window', style: 'window', orientation: 'west', pos: [-6.04, 1.9, -0.9], size: [1.65, 1.55], seed: 233 },
-      { id: 'p_stain_6', label: 'North Bay Window Grime', style: 'window', orientation: 'north', pos: [2.4, 1.9, -4.94], size: [1.65, 1.55], seed: 241 },
+      { id: 'p_stain_5', label: 'Grimy West Window', style: 'window', orientation: 'west', pos: [-6.022, 1.9, -0.9], size: [1.65, 1.55], seed: 233 },
+      { id: 'p_stain_6', label: 'North Bay Window Grime', style: 'window', orientation: 'north', pos: [2.4, 1.9, -4.922], size: [1.65, 1.55], seed: 241 },
       { id: 'p_stain_7', label: 'Sticky Hallway Print', style: 'grime', orientation: 'east', pos: [6.04, 1.45, -2.5], size: [1.45, 1.15], seed: 249 },
     ],
     dusts: [
@@ -669,8 +669,8 @@ export const ROOMS: readonly RoomDef[] = [
       { id: 'h_stain_5', label: 'Tea Ring on Runner', style: 'coffee', orientation: 'floor', pos: [1.6, 0.025, 2.9], size: [1.55, 1.35], seed: 433 },
       { id: 'h_stain_6', label: 'Hearth Soot Patch', style: 'soot', orientation: 'south', pos: [1.2, 1.45, 6.14], size: [1.8, 1.3], seed: 441 },
       { id: 'h_stain_7', label: 'Wall Handprints', style: 'grime', orientation: 'west', pos: [-7.74, 1.55, 2.5], size: [1.55, 1.2], seed: 449 },
-      { id: 'h_stain_8', label: 'Grimy West Bay Window', style: 'window', orientation: 'west', pos: [-7.74, 2.1, -1.2], size: [1.7, 1.65], seed: 457 },
-      { id: 'h_stain_9', label: 'North Tall Window Smudge', style: 'window', orientation: 'north', pos: [5.2, 2.1, -6.14], size: [1.7, 1.65], seed: 465 },
+      { id: 'h_stain_8', label: 'Grimy West Bay Window', style: 'window', orientation: 'west', pos: [-7.722, 2.1, -1.2], size: [1.7, 1.65], seed: 457 },
+      { id: 'h_stain_9', label: 'North Tall Window Smudge', style: 'window', orientation: 'north', pos: [5.2, 2.1, -6.122], size: [1.7, 1.65], seed: 465 },
       { id: 'h_stain_10', label: 'East Entry Smudge', style: 'grime', orientation: 'east', pos: [7.74, 1.5, 3.2], size: [1.55, 1.25], seed: 473 },
     ],
     dusts: [

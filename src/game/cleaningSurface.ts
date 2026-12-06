@@ -19,7 +19,7 @@ const STYLE_COLORS: Record<StainStyle, { main: string; edge: string; speck: stri
   mud: { main: '#5b3c24', edge: '#7a5233', speck: '#3b2415' },
   coffee: { main: '#4f2c17', edge: '#8c5a34', speck: '#381e0e' },
   grime: { main: '#5a5547', edge: '#7f7866', speck: '#3c382f' },
-  window: { main: '#a6a89a', edge: '#c6c9bc', speck: '#7b8075' },
+  window: { main: '#5b4b38', edge: '#7d6c56', speck: '#2d2318' },
   wine: { main: '#6f1d32', edge: '#9a364e', speck: '#480f1f' },
   soot: { main: '#2c2927', edge: '#544e4a', speck: '#171514' },
 }
@@ -64,12 +64,13 @@ export class WashableStain {
       metalness: 0.02,
       depthWrite: false,
       polygonOffset: true,
-      polygonOffsetFactor: -2,
+      polygonOffsetFactor: def.style === 'window' ? -4 : -2,
     })
 
     const geo = new THREE.PlaneGeometry(def.size[0], def.size[1])
     this.mesh = new THREE.Mesh(geo, mat)
     this.mesh.position.set(def.pos[0], def.pos[1], def.pos[2])
+    this.mesh.renderOrder = def.style === 'window' ? 2 : 1
 
     switch (def.orientation) {
       case 'floor':
@@ -184,36 +185,64 @@ export class WashableStain {
         ctx.fill()
       }
     } else if (this.def.style === 'window') {
-      // Dusty hazy glass film + finger streaks & water spots
+      // Heavy unmistakable dusty grime film + muddy rain streaks + greasy handprints & water spots on sunlit glass
       ctx.fillStyle = pal.edge
-      ctx.globalAlpha = 0.52
-      ctx.fillRect(6, 6, TEX_SIZE - 12, TEX_SIZE - 12)
-      for (let i = 0; i < 24; i++) {
-        const grad = ctx.createRadialGradient(
-          16 + rng() * 96,
-          16 + rng() * 96,
-          2,
-          16 + rng() * 96,
-          16 + rng() * 96,
-          18 + rng() * 18,
-        )
+      ctx.globalAlpha = 0.72
+      ctx.fillRect(4, 4, TEX_SIZE - 8, TEX_SIZE - 8)
+
+      // Thick dusty grime clouds clustered around corners and center
+      for (let i = 0; i < 28; i++) {
+        const gx = 12 + rng() * 104
+        const gy = 12 + rng() * 104
+        const gr = 16 + rng() * 22
+        const grad = ctx.createRadialGradient(gx, gy, 3, gx, gy, gr)
         grad.addColorStop(0, pal.main)
-        grad.addColorStop(1, 'rgba(170,175,160,0)')
+        grad.addColorStop(0.65, pal.edge)
+        grad.addColorStop(1, 'rgba(85,72,54,0)')
         ctx.fillStyle = grad
-        ctx.globalAlpha = 0.65
-        ctx.fillRect(0, 0, TEX_SIZE, TEX_SIZE)
-      }
-      // Streaky drips
-      ctx.strokeStyle = pal.speck
-      ctx.lineWidth = 3
-      ctx.globalAlpha = 0.48
-      for (let i = 0; i < 12; i++) {
-        const x = 14 + rng() * 100
+        ctx.globalAlpha = 0.82
         ctx.beginPath()
-        ctx.moveTo(x, 10 + rng() * 35)
-        ctx.lineTo(x + (rng() - 0.5) * 8, 70 + rng() * 48)
+        ctx.arc(gx, gy, gr, 0, Math.PI * 2)
+        ctx.fill()
+      }
+
+      // Prominent muddy rain-drip streaks from the upper sill
+      ctx.lineCap = 'round'
+      for (let i = 0; i < 16; i++) {
+        const x = 10 + rng() * 108
+        const topY = 6 + rng() * 24
+        const botY = 58 + rng() * 62
+        ctx.strokeStyle = i % 2 === 0 ? pal.speck : pal.main
+        ctx.lineWidth = 2.5 + rng() * 3.5
+        ctx.globalAlpha = 0.78
+        ctx.beginPath()
+        ctx.moveTo(x, topY)
+        ctx.lineTo(x + (rng() - 0.5) * 7, botY)
         ctx.stroke()
       }
+
+      // Greasy smudged handprint / fingerprint splotches + dried water-spot rings
+      for (let i = 0; i < 6; i++) {
+        const sx = 24 + rng() * 80
+        const sy = 26 + rng() * 76
+        ctx.fillStyle = pal.speck
+        ctx.globalAlpha = 0.62
+        ctx.beginPath()
+        ctx.ellipse(sx, sy, 9 + rng() * 7, 6 + rng() * 5, rng() * Math.PI, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.strokeStyle = pal.speck
+        ctx.lineWidth = 2
+        ctx.globalAlpha = 0.72
+        ctx.beginPath()
+        ctx.arc(16 + rng() * 96, 16 + rng() * 96, 5 + rng() * 6, 0, Math.PI * 2)
+        ctx.stroke()
+      }
+
+      // Dark grimy border build-up right along the window frame edges
+      ctx.strokeStyle = pal.speck
+      ctx.lineWidth = 10
+      ctx.globalAlpha = 0.55
+      ctx.strokeRect(5, 5, TEX_SIZE - 10, TEX_SIZE - 10)
     } else {
       // Grime / soot cloud blobs
       for (let i = 0; i < 18; i++) {

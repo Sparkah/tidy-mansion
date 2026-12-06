@@ -177,6 +177,20 @@ try {
   })
   if ((await getHud(page)).counts.stainsDone < 1) throw new Error('Stain scrubbing did not complete stain')
 
+  // 1b) Focus the Smudged Study Window and half-scrub it to visually confirm dark grime vs. sunlit sky contrast!
+  await page.evaluate(() => {
+    const { game } = window.__game
+    game.selectTool('wipes', false)
+    const winStain = game.getRemainingTasks().stains.find(s => s.id === 's_stain_win')
+    if (!winStain) throw new Error('Expected s_stain_win in Room 1')
+    game.focusTarget(winStain.pos, 1.85)
+    // Wipe just the right half so screenshot shows crystal-clear blue sky next to thick brown window grime!
+    game.scrubStainById(winStain.id, 0.72, 0.52, 0.28)
+    game.scrubStainById(winStain.id, 0.78, 0.42, 0.28)
+  })
+  await page.waitForTimeout(250)
+  await page.screenshot({ path: `${out}/03b-fp-window-grime.png` })
+
   // 2) Switch to [2] Cordless Hoover and vacuum dust bunnies!
   await page.evaluate(() => {
     const { game } = window.__game
@@ -252,10 +266,16 @@ try {
     const { game } = window.__game
     game.hands.setSimulatedHand({
       handVisible: true,
+      fingerCount: 4,
       cursorX: bubble4Screen.x,
       cursorY: bubble4Screen.y,
       gesture: 'point',
       pinching: false,
+      faceVisible: true,
+      mouthOpen: false,
+      faceWalkForward: 0,
+      headTurnYaw: 0,
+      headTurnPitch: 0,
     })
   }, gateCheck)
   await page.waitForTimeout(200)
@@ -287,6 +307,92 @@ try {
   console.log('smoke: Webcam Fingertip exact-bubble pinch test:', fingerPopRes)
   if (fingerPopRes.after !== fingerPopRes.before + 1) {
     throw new Error(`Expected fingertip pinch to pop exact bubble #4 (+1), got ${JSON.stringify(fingerPopRes)}`)
+  }
+
+  // Test 1-4 Finger Tool Switching + Face Controls (Mouth Open -> Walk Forward, Mouth Close -> Stop, Head Turn -> Rotate)!
+  const faceHandTest = await page.evaluate(() => {
+    const { game } = window.__game
+    const tools = []
+    for (const [f, t] of [
+      [2, 'hoover'],
+      [3, 'trash'],
+      [4, 'hands'],
+      [1, 'wipes'],
+    ]) {
+      game.hands.setSimulatedHand({
+        handVisible: true,
+        fingerCount: f,
+        justSelectedTool: t,
+        faceVisible: true,
+        mouthOpen: false,
+      })
+      game.step(0.016)
+      tools.push(game.activeTool)
+    }
+
+    // 1) Test Head Left/Right + Up/Down rotation (and zero drift when centered)
+    game.cam.setPose(0, 1.4, 0, -0.05)
+    const startYaw = game.cam.yaw
+    const startPitch = game.cam.pitch
+    game.hands.setSimulatedHand({
+      handVisible: false,
+      faceVisible: true,
+      mouthOpen: false,
+      headTurnYaw: 0.7,
+      headTurnPitch: -0.5,
+    })
+    for (let i = 0; i < 20; i += 1) game.step(1 / 60)
+    const afterHeadYaw = game.cam.yaw
+    const afterHeadPitch = game.cam.pitch
+
+    // 2) Test Open Mouth -> Use Active Tool ([1] Wipes scrubbing remaining window stain) & Close Mouth -> Stop!
+    game.selectTool('wipes', false)
+    const winStain = game.builtRoom.stainById.get('s_stain_win')
+    game.focusTarget([-0.15, 1.78, -3.622], 1.75)
+    const beforeMouthProg = winStain.progress
+    const posBeforeMouth = game.cam.position.clone()
+    game.hands.setSimulatedHand({
+      handVisible: false,
+      faceVisible: true,
+      mouthOpen: true,
+      justOpenedMouth: true,
+      headTurnYaw: 0,
+      headTurnPitch: 0,
+    })
+    for (let i = 0; i < 24; i += 1) game.step(1 / 60)
+    const afterOpenProg = winStain.progress
+    const movedWhileMouthOpen = game.cam.position.distanceTo(posBeforeMouth)
+
+    // Close mouth -> scrubbing must stop immediately!
+    game.hands.setSimulatedHand({
+      handVisible: false,
+      faceVisible: true,
+      mouthOpen: false,
+      headTurnYaw: 0,
+      headTurnPitch: 0,
+    })
+    for (let i = 0; i < 12; i += 1) game.step(1 / 60)
+    const afterCloseProg = winStain.progress
+    game.hands.setSimulatedHand(null)
+
+    return {
+      tools,
+      yawDelta: Number((afterHeadYaw - startYaw).toFixed(3)),
+      pitchDelta: Number((afterHeadPitch - startPitch).toFixed(3)),
+      mouthScrubGain: Number((afterOpenProg - beforeMouthProg).toFixed(3)),
+      closedScrubDrift: Number(Math.abs(afterCloseProg - afterOpenProg).toFixed(4)),
+      movedWhileMouthOpen: Number(movedWhileMouthOpen.toFixed(4)),
+    }
+  })
+  console.log('smoke: Finger Tool Switching + Open Mouth Use Tool + Head Rotate test:', faceHandTest)
+  if (faceHandTest.tools.join(',') !== 'hoover,trash,hands,wipes') {
+    throw new Error(`Finger-count tool switching mismatch: ${JSON.stringify(faceHandTest)}`)
+  }
+  if (Math.abs(faceHandTest.yawDelta) < 0.08 || Math.abs(faceHandTest.pitchDelta) < 0.05) {
+    throw new Error(`Head L/R/U/D rotation test failed: ${JSON.stringify(faceHandTest)}`)
+  }
+  if (faceHandTest.mouthScrubGain <= 0.05 || faceHandTest.closedScrubDrift > 0.001 || faceHandTest.movedWhileMouthOpen > 0.001) {
+    throw new Error(`Open Mouth = Use Tool test failed: ${JSON.stringify(faceHandTest)}`)
   }
 
   // Finish popping the Bubble Wrap -> bin it, then focus & pop half of the Rainbow Silicone Pop-It!

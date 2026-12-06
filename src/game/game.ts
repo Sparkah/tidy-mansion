@@ -1,6 +1,11 @@
 import * as THREE from 'three'
 import type { Audio } from '../engine/audio'
-import { HandController, type HandControlMode, type HandFrameState } from '../engine/handControls'
+import {
+  HandController,
+  TOOL_FRIENDLY_NAME,
+  type HandControlMode,
+  type HandFrameState,
+} from '../engine/handControls'
 import type { Input } from '../engine/input'
 import type { Renderer } from '../engine/renderer'
 import type { Quality } from '../engine/save'
@@ -209,7 +214,7 @@ export class Game {
     if (this.hands.state.enabled) {
       this.hands.disable()
       this.audio.setHooverActive(false)
-      this.hooks.banner('Hand Cam off — WASD & Mouse active')
+      this.hooks.banner('Cam Controls off — WASD & Mouse active')
       return false
     }
     this.input.unlockPointer()
@@ -232,14 +237,27 @@ export class Game {
     }
   }
 
+  toggleHeadLook(): void {
+    const next = !this.hands.state.headLookEnabled
+    this.hands.setHeadLookEnabled(next)
+    this.audio.play('ui')
+    this.hooks.banner(next ? 'Head-Turn Camera Look ON (press [R] to center)' : 'Head-Turn Camera Look OFF (Mouse / Drag look active)')
+  }
+
+  recenterHead(): void {
+    this.hands.recenterHead()
+    this.audio.play('ui')
+    this.hooks.banner('Head look centered to your current pose!')
+  }
+
   private handModeBanner(mode: HandControlMode): string {
     switch (mode) {
       case 'air':
-        return 'Hand Mode: Air-Clean — Wave Palm to Scrub · Fist Hoover · Pinch Pop · Peace Sense'
+        return 'Air-Clean: 1–4 Fingers = Switch Tool · Open Mouth = Use Tool · Turn/Tilt Head = Look!'
       case 'finger':
-        return 'Hand Mode: Fingertip Pop — Point Finger directly at any bubble & Pinch/Poke!'
+        return 'Finger Pop: Point Finger to Aim · Open Mouth or Pinch = Pop Exact Bubble · 1–4 Fingers = Tools!'
       case 'hybrid':
-        return 'Hand Mode: Hybrid — Fingertip Aim + Wave Scrub + Fist Hoover + Pinch Pop!'
+        return 'Hybrid Cam: 1–4 Fingers = Switch Tool · Open Mouth = Use Tool · Head L/R/U/D = Look!'
     }
   }
 
@@ -486,6 +504,8 @@ export class Game {
         this.triggerSense()
       } else if (e.code === 'KeyE') {
         this.handleQuickInteract()
+      } else if (e.code === 'KeyR' && this.hands.state.enabled) {
+        this.recenterHead()
       } else if (e.code === 'KeyC' || e.code === 'ControlLeft') {
         this.crouchHeld = true
       }
@@ -924,9 +944,10 @@ export class Game {
       }
     }
 
-    // 3. Webcam Held Pinch Dragging (Fingertip Pop & Hybrid modes)
-    const handPinchHold = hand.enabled && hand.handVisible && hand.pinching && (hand.mode === 'finger' || hand.mode === 'hybrid')
-    const triggerActive = this.lmbHeld || handPinchHold
+    // 3. Webcam Mouth-Open Hold OR Pinch Hold (works across Air-Clean, Finger Pop & Hybrid!)
+    const mouthHold = hand.enabled && hand.faceVisible && hand.mouthOpen
+    const handPinchHold = hand.enabled && hand.handVisible && hand.pinching
+    const triggerActive = this.lmbHeld || mouthHold || handPinchHold
     if (!triggerActive) {
       this.audio.setHooverActive(false)
       return false
@@ -935,7 +956,14 @@ export class Game {
     if (this.activeTool === 'wipes') {
       this.audio.setHooverActive(false)
       if (target?.kind === 'stain') {
-        this.scrubStainById(target.id, target.uv.x, target.uv.y, dt, target.point)
+        // When wiping hands-free with Open Mouth, sweep in a smooth circular sponge motion around the crosshair
+        const u = mouthHold && !this.lmbHeld
+          ? THREE.MathUtils.clamp(target.uv.x + Math.cos(this.time * 9.5) * 0.13, 0.04, 0.96)
+          : target.uv.x
+        const v = mouthHold && !this.lmbHeld
+          ? THREE.MathUtils.clamp(target.uv.y + Math.sin(this.time * 9.5) * 0.11, 0.04, 0.96)
+          : target.uv.y
+        this.scrubStainById(target.id, u, v, dt * (mouthHold ? 1.25 : 1), target.point)
         return true
       }
       return true
@@ -1410,17 +1438,46 @@ export class Game {
       this.viewmodel.addLookSway(look.x, look.y)
     }
 
+    // Update optional Webcam Hand + Face Tracker
+    const hand = this.hands.update(dt)
+
+    // Head-rotation camera look (smooth yaw left/right & pitch up/down with neutral deadzone)
+    if (hand.enabled && hand.headLookEnabled && hand.faceVisible) {
+      const hy = hand.headTurnYaw * 1.95 * dt
+      const hp = hand.headTurnPitch * 1.15 * dt * (this.invertY ? -1 : 1)
+      if (Math.abs(hy) > 1e-5 || Math.abs(hp) > 1e-5) {
+        this.cam.addLookDelta(hy, hp)
+        this.viewmodel.addLookSway(hy, hp)
+      }
+    }
+
+    // First-person WASD + Mouth-Open forward walking (closing mouth stops immediately!)
     // First-person WASD walking + sprint + crouch + wall/furniture collision
     this.cam.update(dt, this.input.move.x, this.input.move.y, this.input.held('sprint'), this.crouchHeld, this.reducedMotion)
-
-    // Update optional Webcam Hand-Gesture Tracker
-    const hand = this.hands.update(dt)
 
     // Update center-screen OR fingertip-cursor raycast
     this.updateLookTarget()
 
-    // Discrete webcam hand events (Peace Sign -> Dirt Sense; Pinch/Poke -> Smart Exact Click/Pop)
+    // Discrete Mouth-Open trigger -> Uses the active tool (exact bubble pop, grab/place, bag trash, fix, spray!)
+    if (hand.enabled && hand.faceVisible && hand.justOpenedMouth) {
+      this.audio.unlock()
+      this.handlePrimaryPress()
+    }
+
+    // Discrete webcam hand events (1-4 Fingers -> Switch Tool; 5 Fingers -> Dirt Sense; Pinch -> Exact Click/Pop)
     if (hand.enabled && hand.handVisible) {
+      if (hand.justSelectedTool && hand.justSelectedTool !== this.activeTool) {
+        this.selectTool(hand.justSelectedTool)
+        const num =
+          hand.justSelectedTool === 'wipes'
+            ? 1
+            : hand.justSelectedTool === 'hoover'
+              ? 2
+              : hand.justSelectedTool === 'trash'
+                ? 3
+                : 4
+        this.hooks.banner(`${num} Finger${num > 1 ? 's' : ''} → ${TOOL_FRIENDLY_NAME[hand.justSelectedTool]}!`)
+      }
       if (hand.justTriggeredSense) this.triggerSense()
       if (hand.justPinched) this.handleHandPinchPress()
     }
@@ -1648,17 +1705,20 @@ export class Game {
   private buildTargetPrompt(heldLabel: string | null): TargetPrompt | null {
     const t = this.lookTarget
     if (!t || !this.builtRoom) return null
+    const camOn = this.hands.state.enabled
     const fingerMode = this.hands.usesFingertipCursor
 
     switch (t.kind) {
       case 'stain': {
         const s = this.builtRoom.stainById.get(t.id)
         if (!s || s.cleaned) return null
-        const wrong = this.activeTool !== 'wipes' && !this.hands.state.enabled
+        const wrong = this.activeTool !== 'wipes'
         return {
           title: s.def.label,
-          action: this.hands.state.enabled
-            ? 'Wave Open Palm or Hold Click to Scrub'
+          action: camOn
+            ? wrong
+              ? 'Show 1 Finger [Wipes], then Open Mouth to Scrub'
+              : 'Open Mouth (or Wave / Click) to Scrub Clean'
             : wrong
               ? 'Switch to [1] Wipes & Hold Click to Wash'
               : 'Hold Click to Scrub Clean',
@@ -1670,11 +1730,13 @@ export class Game {
       case 'dust': {
         const d = this.builtRoom.dustById.get(t.id)
         if (!d || d.cleaned) return null
-        const wrong = this.activeTool !== 'hoover' && !this.hands.state.enabled
+        const wrong = this.activeTool !== 'hoover'
         return {
           title: d.def.label,
-          action: this.hands.state.enabled
-            ? 'Hold Fist or Click to Hoover Up'
+          action: camOn
+            ? wrong
+              ? 'Show 2 Fingers [Hoover], then Open Mouth to Vacuum'
+              : 'Open Mouth (or Hold Click) to Hoover Up'
             : wrong
               ? 'Switch to [2] Hoover & Hold Click to Vacuum'
               : 'Hold Click to Hoover Up',
@@ -1689,8 +1751,10 @@ export class Game {
         const wrong = this.activeTool !== 'trash' && !fingerMode
         return {
           title: tr.def.label,
-          action: fingerMode
-            ? 'Pinch to Bag Trash'
+          action: camOn
+            ? wrong
+              ? 'Show 3 Fingers [Trash] & Open Mouth (or Pinch) to Bag'
+              : 'Open Mouth (or Pinch / Click) to Bag Trash'
             : wrong
               ? 'Press [3] Trash Bag or [E] to Bag'
               : 'Click to Bag Trash',
@@ -1704,7 +1768,7 @@ export class Game {
         if (!f || f.fixed) return null
         return {
           title: f.def.label,
-          action: fingerMode ? `Pinch or Click — ${f.def.actionLabel}` : `Click or Press [E] — ${f.def.actionLabel}`,
+          action: camOn ? `Open Mouth, Pinch or Click — ${f.def.actionLabel}` : `Click or Press [E] — ${f.def.actionLabel}`,
           progress: null,
           wrongTool: false,
         }
@@ -1720,10 +1784,12 @@ export class Game {
           return {
             title: `${pop.def.label} (${pop.poppedCount}/${pop.totalBubbles} popped)`,
             action: wrong
-              ? `Press [4] Hands or [E] to Pop (${pop.remainingBubbles} left before ${verb})`
+              ? camOn
+                ? `Show 4 Fingers [Hands] & Open Mouth to Pop (${pop.remainingBubbles} left)`
+                : `Press [4] Hands or [E] to Pop (${pop.remainingBubbles} left before ${verb})`
               : onExactBubble
-                ? fingerMode
-                  ? 'Pinch / Poke to Pop This Exact Bubble!'
+                ? camOn
+                  ? 'Open Mouth or Pinch to Pop This Exact Bubble!'
                   : 'Click to Pop This Bubble!'
                 : 'Aim directly at an unpopped bubble dome to pop it',
             progress: pop.poppedCount / pop.totalBubbles,
@@ -1737,8 +1803,10 @@ export class Game {
             const wrong = this.activeTool !== 'trash' && !fingerMode
             return {
               title: `${pop.def.label} (All 9 Popped!)`,
-              action: fingerMode
-                ? 'Pinch to Bin Popped Bubble Wrap'
+              action: camOn
+                ? wrong
+                  ? 'Show 3 Fingers [Trash] & Open Mouth to Bin'
+                  : 'Open Mouth or Pinch to Bin Popped Wrap'
                 : wrong
                   ? 'Press [3] Trash Bag or [E] to Bin'
                   : 'Click to Bin Popped Bubble Wrap',
@@ -1751,8 +1819,10 @@ export class Game {
           const wrong = this.activeTool !== 'hands' && !fingerMode
           return {
             title: `${pop.def.label} (All 9 Popped!)`,
-            action: fingerMode
-              ? `Pinch to Pick Up for ${pop.def.targetLabel}`
+            action: camOn
+              ? wrong
+                ? `Show 4 Fingers [Hands] & Open Mouth for ${pop.def.targetLabel}`
+                : `Open Mouth or Pinch to Pick Up for ${pop.def.targetLabel}`
               : wrong
                 ? `Press [4] Hands or [E] to Carry to ${pop.def.targetLabel}`
                 : `Click to Pick Up for ${pop.def.targetLabel}`,
@@ -1771,8 +1841,10 @@ export class Game {
         const wrong = this.activeTool !== 'hands' && !fingerMode
         return {
           title: `${m.label} → ${m.zoneLabel}`,
-          action: fingerMode
-            ? 'Pinch to Pick Up & Organize'
+          action: camOn
+            ? wrong
+              ? 'Show 4 Fingers [Hands] & Open Mouth to Pick Up'
+              : 'Open Mouth or Pinch to Pick Up & Organize'
             : wrong
               ? 'Press [4] Hands or [E] to Pick Up'
               : 'Click to Pick Up & Organize',
@@ -1786,7 +1858,7 @@ export class Game {
         if (!z || !heldLabel) return null
         return {
           title: z.def.label,
-          action: fingerMode ? `Pinch or Click to Place ${heldLabel}` : `Click or [E] to Place ${heldLabel}`,
+          action: camOn ? `Open Mouth, Pinch or Click to Place ${heldLabel}` : `Click or [E] to Place ${heldLabel}`,
           progress: null,
           wrongTool: false,
         }

@@ -21,6 +21,8 @@ export type UiActions = {
   nextRoom(): void
   toggleHandCam(): void
   setHandMode(mode: HandControlMode): void
+  toggleHeadLook(): void
+  recenterHead(): void
   settings(patch: Partial<SaveData>): void
 }
 
@@ -43,9 +45,9 @@ const ICON = {
 }
 
 const HAND_MODE_HINT: Record<HandControlMode, string> = {
-  air: 'Wave Palm = Scrub · Fist = Hoover · Pinch = Pop/Grab · Peace = Dirt Sense',
-  finger: 'Point Finger = Aim exact bubble/stain · Pinch or Poke = Pop & Interact',
-  hybrid: 'Point Finger = Aim · Pinch = Pop/Grab · Wave = Scrub · Fist = Hoover · Peace = Sense',
+  air: 'Head aims center crosshair · 1–4 Fingers pick tool · Open Mouth uses active tool',
+  finger: 'Index fingertip aims exact bubble/stain · Open Mouth or Pinch pops · 1–4 Fingers pick tool',
+  hybrid: 'Head rotates view · 1–4 Fingers pick tool · Open Mouth uses tool · Fingertip aims bubbles',
 }
 
 export class Ui {
@@ -56,6 +58,7 @@ export class Ui {
   private lastSummary?: ScoreSummary
   private savedRank = -1
   private navRepeat = 0
+  private helpOpen = false
 
   constructor(
     private readonly i18n: I18n,
@@ -237,7 +240,7 @@ export class Ui {
     handToggleBtn.classList.toggle('is-loading', hand.status === 'loading')
     this.set(
       'handToggleLabel',
-      hand.status === 'loading' ? 'Starting Cam...' : hand.enabled ? 'Hand Cam: ON' : 'Hand Cam: OFF',
+      hand.status === 'loading' ? 'Starting Cam...' : hand.enabled ? 'Cam Controls: ON' : 'Hand+Face Cam: OFF',
     )
 
     const handPanel = this.q('.hand-panel')
@@ -251,14 +254,46 @@ export class Ui {
     gestureBadge.classList.toggle('is-active', hand.handVisible && hand.gesture !== 'none')
     gestureBadge.classList.toggle('is-error', hand.status === 'error')
     this.q('.hand-preview-wrap').classList.toggle('is-hidden', !hand.enabled)
+    this.q('.cam-live-status').classList.toggle('is-hidden', !hand.enabled)
+    this.q('.cam-face-actions').classList.toggle('is-hidden', !hand.enabled)
+
+    // Live Finger / Mouth / Head telemetry badges + highlighted legend rows
+    if (hand.enabled) {
+      const mouthChip = this.q('.cam-chip-mouth')
+      mouthChip.classList.toggle('is-active', hand.faceVisible && hand.mouthOpen)
+      this.set(
+        'camMouth',
+        !hand.faceVisible ? 'Mouth: --' : hand.mouthOpen ? 'Mouth: OPEN · USE' : 'Mouth: Closed',
+      )
+
+      const headChip = this.q('.cam-chip-head')
+      const headMoving =
+        hand.faceVisible && hand.headLookEnabled && (Math.abs(hand.headTurnYaw) > 0.08 || Math.abs(hand.headTurnPitch) > 0.08)
+      headChip.classList.toggle('is-active', headMoving)
+      this.set('camHead', `Head: ${hand.headLabel}`)
+
+      const headBtn = this.q<HTMLButtonElement>('[data-action="toggle-head-look"]')
+      headBtn.classList.toggle('is-on', hand.headLookEnabled)
+      headBtn.textContent = hand.headLookEnabled ? 'Head Look: ON' : 'Head Look: OFF'
+
+      // Highlight live gesture legend rows so controls are unmistakable at a glance!
+      this.q('[data-leg="fingers"]').classList.toggle(
+        'is-lit',
+        hand.handVisible && hand.fingerCount >= 1 && hand.fingerCount <= 4 && !hand.pinching && !hand.scrubbing,
+      )
+      this.q('[data-leg="act"]').classList.toggle('is-lit', hand.handVisible && (hand.pinching || hand.scrubbing || hand.hoovering))
+      this.q('[data-leg="sense"]').classList.toggle('is-lit', hand.handVisible && hand.gesture === 'fingers_5')
+      this.q('[data-leg="mouth"]').classList.toggle('is-lit', hand.faceVisible && hand.mouthOpen)
+      this.q('[data-leg="head"]').classList.toggle('is-lit', headMoving)
+    }
 
     // Bottom subtle control reminder
     const lockHint = this.q('.hud-controls-tip')
     lockHint.textContent = hand.enabled
-      ? 'Hand Cam Active + WASD Walk · Right-Drag Look · 1-4 Tools · Q Dirt Sense · Click Hand Cam to switch modes'
+      ? 'Cam Active: 1–4 Fingers = Switch Tool · Open Mouth = Use Tool · Head L/R/U/D = Look · [R] Center Head · WASD Walks!'
       : snap.pointerLocked
-        ? 'WASD Move · Shift Sprint · C Crouch · 1-4 Tools · Q Dirt Sense · E Quick Fix · Esc Pause'
-        : 'Click room to lock mouse look (or Right-Drag) · WASD Walk · 1-4 Tools · Try Hand Cam (top right)!'
+        ? 'WASD Move · Mouse Look · Left-Click Scrub/Pop · 1–4 Tools · E Quick Interact · Q Dirt Sense · Esc Pause'
+        : 'Click room to look around (or Right-Drag) · WASD Walk · 1–4 Tools · Left-Click Clean/Pop · Click Hand+Face Cam or ? Controls!'
   }
 
   private setCheck(key: string, label: string, done: number, total: number): void {
@@ -429,6 +464,18 @@ export class Ui {
       case 'toggle-hand':
         this.actions.toggleHandCam()
         break
+      case 'toggle-head-look':
+        this.actions.toggleHeadLook()
+        break
+      case 'recenter-head':
+        this.actions.recenterHead()
+        break
+      case 'toggle-help':
+        this.helpOpen = !this.helpOpen
+        this.q('.controls-help-card').classList.toggle('is-hidden', !this.helpOpen)
+        this.q('[data-action="toggle-help"]').classList.toggle('is-on', this.helpOpen)
+        this.audio.play('ui')
+        break
       case 'sense':
         this.actions.triggerSense()
         break
@@ -573,7 +620,7 @@ export class Ui {
       <h1 class="logo-text">Tidy Mansion</h1>
     </div>
     <p class="tagline">Gamify your desk &amp; mansion — scrub real stains with wipes, hoover cobwebs, pop every Bubble Wrap blister &amp; Pop-It dimple by hand, fix crooked frames, and unlock bigger rooms with Mirelo Studio sound &amp; optional Webcam Hand Controls.</p>
-    <div class="title-pill">First-Person 3D • Mirelo Studio Audio • Webcam Hand Mode • Gamify Your Desk</div>
+    <div class="title-pill">First-Person 3D • Mirelo Studio Audio • Hand + Face Cam • Gamify Your Desk</div>
     <nav class="menu">
       <button data-nav class="btn btn-primary" data-action="play"><span>Play Tidy Mansion</span></button>
       <button data-nav class="btn" data-action="leaderboard"><span>Leaderboard</span></button>
@@ -586,7 +633,7 @@ export class Ui {
       <span><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>4</kbd> Tools</span>
       <span><kbd>LMB</kbd> Scrub / Pop</span>
       <span><kbd>Q</kbd> Dirt Sense</span>
-      <span><kbd>CAM</kbd> Hand Gestures</span>
+      <span><kbd>CAM</kbd> Fingers · Mouth Use · Head Look</span>
     </div>
     <small>Gaming Hack: Play with Purposes • Powered by Mirelo Studio</small>
   </footer>
@@ -634,10 +681,31 @@ export class Ui {
 
   <div class="hud-top-right">
     <div class="hand-hud-card">
-      <button class="hand-toggle-btn" data-action="toggle-hand" title="Toggle on-device Webcam Hand-Gesture Controls (WASD & Mouse stay active)">
-        <i>${ICON.webcam}</i>
-        <span data-slot="handToggleLabel">Hand Cam: OFF</span>
-      </button>
+      <div class="cam-btn-row">
+        <button class="help-toggle-btn" data-action="toggle-help" title="Show / Hide Controls Guide">? Controls</button>
+        <button class="hand-toggle-btn" data-action="toggle-hand" title="Toggle on-device Webcam Hand + Face Controls (WASD & Mouse stay active)">
+          <i>${ICON.webcam}</i>
+          <span data-slot="handToggleLabel">Hand+Face Cam: OFF</span>
+        </button>
+      </div>
+      <div class="controls-help-card is-hidden">
+        <div class="help-title">How to Control Tidy Mansion</div>
+        <div class="help-section">
+          <b>Mouse &amp; Keyboard (Always Active)</b>
+          <div><kbd>WASD</kbd> Walk · <kbd>Shift</kbd> Sprint · <kbd>C</kbd> Crouch</div>
+          <div><kbd>Click</kbd> Lock Mouse Look (or <kbd>Right-Drag</kbd>)</div>
+          <div><kbd>1</kbd> Wipes · <kbd>2</kbd> Hoover · <kbd>3</kbd> Trash · <kbd>4</kbd> Hands</div>
+          <div><kbd>LMB</kbd> Scrub / Vacuum / Pop Exact Bubble · <kbd>E</kbd> Fix/Grab · <kbd>Q</kbd> Dirt Sense</div>
+        </div>
+        <div class="help-section">
+          <b>Hand + Face Webcam Controls</b>
+          <div><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>4</kbd> Raised Fingers → Switch Tool</div>
+          <div><kbd>Open Mouth</kbd> → Use Active Tool (Close Mouth = Stop)</div>
+          <div><kbd>Head L/R/U/D</kbd> → Rotate Camera Look · <kbd>R</kbd> Center Head</div>
+          <div><kbd>5 Fingers</kbd> Hold → Dirt Sense Highlight</div>
+          <div><kbd>Pinch</kbd> / <kbd>Wave</kbd> → Optional Hand Pop · Grab · Scrub</div>
+        </div>
+      </div>
       <div class="hand-panel is-hidden">
         <div class="hand-mode-pills" role="group" aria-label="Webcam Hand Control Mode">
           <button class="hand-mode-btn" data-hand-mode="air">Air-Clean</button>
@@ -645,9 +713,24 @@ export class Ui {
           <button class="hand-mode-btn is-active" data-hand-mode="hybrid">Hybrid</button>
         </div>
         <div class="hand-preview-wrap">
-          <canvas class="hand-preview-canvas" width="188" height="126"></canvas>
+          <canvas class="hand-preview-canvas" width="212" height="126"></canvas>
         </div>
-        <div class="hand-gesture-badge" data-slot="handGesture">Show Hand to Cam</div>
+        <div class="hand-gesture-badge" data-slot="handGesture">Show Hand / Face</div>
+        <div class="cam-live-status">
+          <div class="cam-chip cam-chip-mouth" data-slot="camMouth">Mouth: Closed</div>
+          <div class="cam-chip cam-chip-head" data-slot="camHead">Head: ● Center</div>
+        </div>
+        <div class="cam-face-actions">
+          <button class="cam-mini-btn is-on" data-action="toggle-head-look">Head Look: ON</button>
+          <button class="cam-mini-btn" data-action="recenter-head" title="Set current head angle as straight ahead [R]">Center [R]</button>
+        </div>
+        <ul class="cam-legend">
+          <li data-leg="fingers"><b>1–4 Fingers</b><span>Wipes · Hoover · Trash · Hands</span></li>
+          <li data-leg="mouth"><b>Open Mouth</b><span>Use Active Tool (Close = Stop)</span></li>
+          <li data-leg="head"><b>Head L/R/U/D</b><span>Rotate Camera View</span></li>
+          <li data-leg="sense"><b>5 Fingers</b><span>Dirt Sense Pulse</span></li>
+          <li data-leg="act"><b>Pinch / Wave</b><span>Alt Pop · Grab · Scrub</span></li>
+        </ul>
         <div class="hand-cheat" data-slot="handCheat"></div>
       </div>
     </div>
