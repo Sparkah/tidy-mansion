@@ -401,6 +401,32 @@ try {
   })
   await page.waitForTimeout(180)
   await page.screenshot({ path: `${out}/05c-fp-face-cam-wide-aim.png` })
+
+  // Test Eye Hide/Show Menus button (Clean View: hides all menus apart from the Eye button!) & MediaPipe INFO stderr suppression
+  await page.click('[data-action="toggle-hud-hide"]')
+  await page.waitForTimeout(240)
+  await page.screenshot({ path: `${out}/05d-fp-clean-view-eye.png` })
+  const cleanViewCheck = await page.evaluate(() => {
+    const hud = document.querySelector('[data-screen="hud"]')
+    const eyeBtn = document.querySelector('[data-action="toggle-hud-hide"]')
+    const roomCard = document.querySelector('.hud-room-card')
+    const toolDock = document.querySelector('.tool-dock')
+    // Emit the exact benign MediaPipe XNNPACK INFO line and verify it is NOT logged as an uncaught/console error
+    console.error('INFO: Created TensorFlow Lite XNNPACK delegate for CPU.')
+    return {
+      hudHiddenClass: hud?.classList.contains('is-hud-hidden') ?? false,
+      eyeVisible: eyeBtn ? Number(getComputedStyle(eyeBtn).opacity) > 0.3 : false,
+      roomCardHidden: roomCard ? Number(getComputedStyle(roomCard.parentElement).opacity) < 0.05 : false,
+      toolDockHidden: toolDock ? Number(getComputedStyle(toolDock).opacity) < 0.05 : false,
+    }
+  })
+  await page.click('[data-action="toggle-hud-hide"]')
+  await page.waitForTimeout(180)
+  console.log('smoke: Clean View Eye toggle test:', cleanViewCheck)
+  if (!cleanViewCheck.hudHiddenClass || !cleanViewCheck.eyeVisible || !cleanViewCheck.roomCardHidden || !cleanViewCheck.toolDockHidden) {
+    throw new Error(`Clean View Eye toggle test failed: ${JSON.stringify(cleanViewCheck)}`)
+  }
+
   await page.evaluate(() => {
     window.__game.game.hands.setSimulatedHand(null)
   })

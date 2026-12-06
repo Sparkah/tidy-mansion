@@ -96,6 +96,36 @@ const HAND_MODEL_URL =
 const FACE_MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task'
 
+const BENIGN_MEDIAPIPE_STDERR_RE =
+  /^(?:INFO:|WARNING:\s*All log messages before absl::InitializeLog|[IW]\d{4}\s|\s*Created TensorFlow Lite XNNPACK delegate|gl_context|Feedback manager requires a model|OpenGL error checking is disabled)/i
+
+let mediaPipeConsolePatched = false
+
+/**
+ * MediaPipe's Emscripten WASM runtime writes normal C++ `INFO:` startup lines
+ * (like `INFO: Created TensorFlow Lite XNNPACK delegate for CPU.`) to POSIX stderr,
+ * which Emscripten routes to `console.error`. Downgrade only those known benign
+ * informational lines to `console.debug` while keeping every real error intact.
+ */
+function installMediaPipeLogFilter(): void {
+  if (mediaPipeConsolePatched) return
+  mediaPipeConsolePatched = true
+  const origError = console.error.bind(console)
+  console.error = (...args: unknown[]) => {
+    const text = args
+      .filter((a): a is string => typeof a === 'string')
+      .join(' ')
+      .trim()
+    if (text && BENIGN_MEDIAPIPE_STDERR_RE.test(text)) {
+      console.debug('[MediaPipe]', ...args)
+      return
+    }
+    origError(...args)
+  }
+}
+
+installMediaPipeLogFilter()
+
 const HAND_BONES: readonly [number, number][] = [
   [0, 1], [1, 2], [2, 3], [3, 4],
   [0, 5], [5, 6], [6, 7], [7, 8],
@@ -310,6 +340,7 @@ export class HandController {
 
       this.state.gestureLabel = 'Loading Face AI...'
       if (!this.faceLandmarker || !this.handLandmarker) {
+        installMediaPipeLogFilter()
         const vision = await import('@mediapipe/tasks-vision')
         const fileset = await vision.FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_URL)
 

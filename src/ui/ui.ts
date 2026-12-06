@@ -42,6 +42,10 @@ const ICON = {
     '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 12V6.5a1.2 1.2 0 1 1 2.4 0V11h.8V5.2a1.2 1.2 0 1 1 2.4 0V11h.8V6a1.2 1.2 0 1 1 2.4 0v5.5h.8V8.5a1.2 1.2 0 1 1 2.4 0V15c0 3.5-2.6 6-6 6h-1.2C8.8 21 6.5 19 5.3 16l-1.5-3.2a1.2 1.2 0 0 1 2.1-1.1L7 13.5V12Z" fill="currentColor"/></svg>',
   webcam:
     '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="10" r="6" stroke="currentColor" stroke-width="2.2" fill="none"/><circle cx="12" cy="10" r="2.3" fill="currentColor"/><path d="M7 19h10l-1.5-3h-7L7 19Z" fill="currentColor"/></svg>',
+  eyeOpen:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z" stroke="currentColor" stroke-width="2.1" fill="none" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>',
+  eyeOff:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M10.6 5.6A10.6 10.6 0 0 1 12 5.5c6.2 0 10 6.5 10 6.5a18.2 18.2 0 0 1-3.3 4M6.5 7.4C3.7 9.3 2 12 2 12s3.8 6.5 10 6.5c1.4 0 2.7-.3 3.9-.8" stroke="currentColor" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.6" stroke="currentColor" stroke-width="2" fill="none"/></svg>',
 }
 
 const HAND_MODE_HINT: Record<HandControlMode, string> = {
@@ -59,6 +63,7 @@ export class Ui {
   private savedRank = -1
   private navRepeat = 0
   private helpOpen = false
+  private hudHidden = false
 
   constructor(
     private readonly i18n: I18n,
@@ -479,6 +484,9 @@ export class Ui {
         this.q('[data-action="toggle-help"]').classList.toggle('is-on', this.helpOpen)
         this.audio.play('ui')
         break
+      case 'toggle-hud-hide':
+        this.toggleHudHidden()
+        break
       case 'sense':
         this.actions.triggerSense()
         break
@@ -527,7 +535,15 @@ export class Ui {
   }
 
   private onKey(e: KeyboardEvent): void {
-    if (this.screen === 'hud' || this.screen === 'boot') return
+    if (this.screen === 'hud') {
+      const typing = (e.target as HTMLElement).matches?.('input, textarea')
+      if (!typing && e.code === 'KeyH') {
+        e.preventDefault()
+        this.toggleHudHidden()
+      }
+      return
+    }
+    if (this.screen === 'boot') return
     const typing = (e.target as HTMLElement).matches?.('input[type="text"]')
     if ((e.code === 'Escape' || (e.code === 'Backspace' && !typing)) && this.screen !== 'title') {
       if (this.screen !== 'pause' && this.screen !== 'results') {
@@ -575,6 +591,19 @@ export class Ui {
     if (items.length === 0) return
     const current = items.indexOf(document.activeElement as HTMLElement)
     items[(current + dir + items.length) % items.length].focus()
+  }
+
+  toggleHudHidden(force?: boolean): boolean {
+    this.hudHidden = force ?? !this.hudHidden
+    const hudEl = this.q('[data-screen="hud"]')
+    hudEl.classList.toggle('is-hud-hidden', this.hudHidden)
+    const btn = this.q<HTMLButtonElement>('[data-action="toggle-hud-hide"]')
+    btn.setAttribute('aria-pressed', String(this.hudHidden))
+    btn.title = this.hudHidden ? 'Show Menus [H]' : 'Hide Menus for Clean View [H]'
+    btn.setAttribute('aria-label', this.hudHidden ? 'Show Menus' : 'Hide Menus')
+    btn.innerHTML = this.hudHidden ? ICON.eyeOff : ICON.eyeOpen
+    this.audio.play('ui')
+    return this.hudHidden
   }
 
   private translate(): void {
@@ -699,6 +728,7 @@ export class Ui {
           <div><kbd>Click</kbd> Lock Mouse Look (or <kbd>Right-Drag</kbd>)</div>
           <div><kbd>1</kbd> Wipes · <kbd>2</kbd> Hoover · <kbd>3</kbd> Trash · <kbd>4</kbd> Hands</div>
           <div><kbd>LMB</kbd> Scrub / Vacuum / Pop Exact Bubble · <kbd>E</kbd> Fix/Grab · <kbd>Q</kbd> Dirt Sense</div>
+          <div><kbd>H</kbd> or Eye Icon → Hide / Show All Menus</div>
         </div>
         <div class="help-section">
           <b>Face Webcam Controls (Wide Lock-On Zone!)</b>
@@ -737,6 +767,7 @@ export class Ui {
       </div>
     </div>
     <button class="hud-pause" data-action="pause" aria-label="Pause">${ICON.pause}</button>
+    <button class="hud-eye-btn" data-action="toggle-hud-hide" aria-label="Hide Menus" aria-pressed="false" title="Hide Menus for Clean View [H]">${ICON.eyeOpen}</button>
   </div>
 
   <div class="hud-combo"><b data-slot="combo"></b><span>Streak</span><div class="hud-combo-bar"><i></i></div></div>
