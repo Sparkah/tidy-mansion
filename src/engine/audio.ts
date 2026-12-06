@@ -1,11 +1,9 @@
 /**
  * Web Audio mixer with music and SFX buses. Browsers only allow audio after a user gesture, so
- * call `unlock()` from the first click/key press (the title screen does this).
- *
- * The starter ships no audio files: SFX are synthesized and the music is a generative ambient
- * pad. To use recorded assets, `load(url)` an AudioBuffer and `playBuffer()` it on either bus.
+ * call `unlock()` from the first click/key press. Supports loaded catalog AudioBuffers with
+ * warm synthesized fallbacks.
  */
-export type Sfx = 'pickup' | 'jump' | 'land' | 'hurt' | 'ui' | 'win' | 'lose' | 'dash'
+export type Sfx = 'pickup' | 'place' | 'teach' | 'wrong' | 'robot' | 'door' | 'ui' | 'win'
 
 export class Audio {
   readonly ctx: AudioContext
@@ -15,6 +13,7 @@ export class Audio {
   private musicTimer = 0
   private musicOn = false
   private buffers = new Map<string, AudioBuffer>()
+  private cueBuffers = new Map<Sfx, AudioBuffer>()
 
   constructor() {
     this.ctx = new AudioContext()
@@ -33,8 +32,8 @@ export class Audio {
   /** Volumes in 0..1. */
   setVolumes(music: number, sfx: number, muted = false): void {
     const t = this.ctx.currentTime
-    this.music.gain.setTargetAtTime(muted ? 0 : music * 0.55, t, 0.05)
-    this.sfx.gain.setTargetAtTime(muted ? 0 : sfx * 0.8, t, 0.05)
+    this.music.gain.setTargetAtTime(muted ? 0 : music * 0.42, t, 0.05)
+    this.sfx.gain.setTargetAtTime(muted ? 0 : sfx * 0.78, t, 0.05)
   }
 
   async load(url: string): Promise<AudioBuffer> {
@@ -46,10 +45,20 @@ export class Audio {
     return buffer
   }
 
-  playBuffer(buffer: AudioBuffer, bus: 'music' | 'sfx' = 'sfx', loop = false): AudioBufferSourceNode {
+  async loadCue(cue: Sfx, url: string): Promise<void> {
+    try {
+      const buf = await this.load(url)
+      this.cueBuffers.set(cue, buf)
+    } catch {
+      // Fall back gracefully to warm synthesized cues if audio decoding is unavailable.
+    }
+  }
+
+  playBuffer(buffer: AudioBuffer, bus: 'music' | 'sfx' = 'sfx', loop = false, rate = 1): AudioBufferSourceNode {
     const src = this.ctx.createBufferSource()
     src.buffer = buffer
     src.loop = loop
+    src.playbackRate.value = rate
     src.connect(bus === 'music' ? this.music : this.sfx)
     src.start()
     return src
@@ -57,6 +66,14 @@ export class Audio {
 
   play(name: Sfx): void {
     if (this.ctx.state !== 'running') return
+
+    const mapped = this.cueBuffers.get(name)
+    if (mapped) {
+      const rate = name === 'pickup' ? 1.15 : name === 'robot' ? 1.24 : 1.0
+      this.playBuffer(mapped, 'sfx', false, rate)
+      return
+    }
+
     const t = this.ctx.currentTime
     const tone = (freq: number, end: number, dur: number, type: OscillatorType, vol: number, delay = 0) => {
       const o = this.ctx.createOscillator()
@@ -71,45 +88,71 @@ export class Audio {
       o.start(t + delay)
       o.stop(t + delay + dur + 0.05)
     }
+
     switch (name) {
-      case 'pickup': tone(880, 1320, 0.12, 'triangle', 0.35); tone(1320, 1760, 0.16, 'sine', 0.25, 0.06); break
-      case 'jump': tone(300, 620, 0.14, 'square', 0.12); break
-      case 'land': tone(160, 70, 0.1, 'sine', 0.25); break
-      case 'hurt': tone(220, 90, 0.28, 'sawtooth', 0.22); break
-      case 'ui': tone(660, 700, 0.06, 'triangle', 0.18); break
-      case 'dash': tone(500, 180, 0.18, 'sawtooth', 0.1); break
-      case 'win': [523, 659, 784, 1047].forEach((f, i) => tone(f, f * 1.01, 0.3, 'triangle', 0.25, i * 0.11)); break
-      case 'lose': [392, 330, 262].forEach((f, i) => tone(f, f * 0.98, 0.38, 'sine', 0.25, i * 0.16)); break
+      case 'pickup':
+        tone(520, 740, 0.09, 'triangle', 0.24)
+        tone(780, 920, 0.08, 'sine', 0.16, 0.04)
+        break
+      case 'place':
+        tone(587, 880, 0.12, 'triangle', 0.28)
+        tone(880, 1175, 0.16, 'sine', 0.2, 0.06)
+        break
+      case 'teach':
+        ;[523, 659, 784, 1047].forEach((f, i) => tone(f, f * 1.01, 0.22, 'triangle', 0.24, i * 0.08))
+        break
+      case 'robot':
+        tone(740, 980, 0.08, 'sine', 0.18)
+        tone(980, 1240, 0.1, 'triangle', 0.16, 0.07)
+        break
+      case 'wrong':
+        tone(280, 210, 0.18, 'triangle', 0.22)
+        tone(210, 165, 0.2, 'sine', 0.16, 0.1)
+        break
+      case 'door':
+        ;[392, 494, 587, 784, 988].forEach((f, i) => tone(f, f * 1.01, 0.34, 'triangle', 0.24, i * 0.09))
+        break
+      case 'ui':
+        tone(660, 720, 0.06, 'triangle', 0.16)
+        break
+      case 'win':
+        ;[523, 659, 784, 1047, 1318].forEach((f, i) => tone(f, f * 1.01, 0.34, 'triangle', 0.24, i * 0.1))
+        break
     }
   }
 
-  /** Generative ambient pad: slow chord changes on a pentatonic set, scheduled ahead of time. */
+  /** Cozy warm acoustic-style ambient chord bed for the mansion. */
   startMusic(): void {
     if (this.musicOn) return
     this.musicOn = true
-    const chords = [[220, 277.2, 329.6], [196, 246.9, 293.7], [174.6, 220, 261.6], [196, 261.6, 329.6]]
+    const chords = [
+      [261.6, 329.6, 392.0], // C major
+      [220.0, 261.6, 329.6], // A minor
+      [174.6, 220.0, 261.6], // F major
+      [196.0, 246.9, 293.7], // G major
+    ]
     let bar = 0
     const schedule = () => {
       if (!this.musicOn) return
       const t = this.ctx.currentTime + 0.05
       const chord = chords[bar % chords.length]
       for (const f of chord) {
-        for (const detune of [-6, 6]) {
+        for (const detune of [-4, 4]) {
           const o = this.ctx.createOscillator()
           const g = this.ctx.createGain()
           o.type = 'sine'
           o.frequency.value = f / 2
           o.detune.value = detune
           g.gain.setValueAtTime(0.0001, t)
-          g.gain.linearRampToValueAtTime(0.05, t + 1.2)
-          g.gain.linearRampToValueAtTime(0.0001, t + 4.2)
+          g.gain.linearRampToValueAtTime(0.04, t + 1.1)
+          g.gain.linearRampToValueAtTime(0.0001, t + 4.0)
           o.connect(g).connect(this.music)
           o.start(t)
-          o.stop(t + 4.4)
+          o.stop(t + 4.2)
         }
       }
       bar += 1
-      this.musicTimer = window.setTimeout(schedule, 3600)
+      this.musicTimer = window.setTimeout(schedule, 3800)
     }
     schedule()
   }

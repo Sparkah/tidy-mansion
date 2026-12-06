@@ -1,62 +1,53 @@
 /**
- * All gameplay tuning in one place. Change numbers here before touching game code; tests read
- * the same values so rule changes stay covered.
+ * All gameplay tuning for Tidy Mansion in one place.
+ * Source defaults remain immutable for Tweak Reset and Save with Manus.
  */
 export const DEFAULT_CONFIG = {
-  run: {
-    seconds: 150,
-    lives: 3,
-    /** Seconds of invulnerability after a hit. */
-    invulnerable: 1.6,
-    /** Falling below this height costs a life and respawns at the last checkpoint. */
-    killY: -18,
+  robot: {
+    /** Robot walking speed across the room (m/s). */
+    walkSpeed: 2.7,
+    /** Seconds Pip pauses to scan an object before carrying it. */
+    scanSeconds: 0.75,
+    /** Seconds Pip waits between autonomous tidy tasks. */
+    thinkCooldown: 1.1,
+    /** Turning speed (rad/s) for smooth shortest-angle yaw alignment. */
+    turnSpeed: 8.5,
   },
   score: {
-    core: 100,
-    /** Consecutive pickups within `comboWindow` seconds raise the multiplier up to `comboMax`. */
-    comboWindow: 3.5,
+    /** Base points for placing an item into its proper zone. */
+    placeItem: 100,
+    /** Bonus points when the player teaches Pip a brand-new category rule. */
+    teachBonus: 200,
+    /** Points awarded when Pip autonomously tidies an item using a learned rule. */
+    robotAssist: 120,
+    /** Consecutive tidy placements within comboWindow raise the multiplier. */
+    comboWindow: 8.0,
     comboMax: 5,
-    /** Bonus per second left on the clock when every core is collected. */
-    timeBonus: 25,
-    lifeBonus: 500,
-  },
-  player: {
-    radius: 0.42,
-    halfHeight: 0.5,
-    walkSpeed: 7,
-    sprintSpeed: 11,
-    acceleration: 60,
-    airControl: 0.45,
-    jumpSpeed: 10.5,
-    gravity: -30,
-    /** Extra gravity when the jump button is released early, for variable jump height. */
-    lowJumpGravity: -58,
-    maxFall: -40,
-    coyoteTime: 0.12,
-    jumpBuffer: 0.14,
-    dashSpeed: 22,
-    dashTime: 0.16,
-    dashCooldown: 0.9,
-    turnSpeed: 14,
+    /** Bonus points per remaining par-time second on room completion. */
+    speedBonusPerSec: 10,
   },
   camera: {
-    distance: 6.4,
-    height: 2.4,
-    minPitch: -0.35,
-    maxPitch: 1.1,
-    follow: 10,
-    fov: 62,
+    fov: 46,
+    /** Orbit distance multiplier (1.0 = default room framing). */
+    distanceScale: 1.0,
+    /** Smooth camera damping speed. */
+    follow: 7,
+    /** Orbit rotation sensitivity. */
+    rotateSpeed: 1.0,
   },
-  drones: {
-    speed: 3.2,
-    radius: 0.7,
-    /** Drones speed up as the clock runs down. */
-    rageSpeed: 5,
-    rageAt: 45,
+  run: {
+    /** Par seconds per room used for speed bonus and star rating. */
+    parSeconds: 180,
+    /** Extra score multiplier for completing all rooms cleanly. */
+    mansionBonus: 500,
   },
 } as const
 
-// Gameplay always reads active values here. Source defaults remain immutable for
-// Tweak Reset and Save with Manus; Apply never writes source or local storage.
-type MutableConfig<T> = { -readonly [K in keyof T]: T[K] extends number ? number : T[K] extends object ? MutableConfig<T[K]> : T[K] }
+type MutableConfig<T> = {
+  -readonly [K in keyof T]: T[K] extends number
+    ? number
+    : T[K] extends object
+      ? MutableConfig<T[K]>
+      : T[K]
+}
 export const CONFIG: MutableConfig<typeof DEFAULT_CONFIG> = structuredClone(DEFAULT_CONFIG)

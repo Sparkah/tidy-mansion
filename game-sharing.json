@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "title": "Tidy Mansion",
+  "description": "Tidy cozy 3D rooms from a small study nook to the grand mansion hall while teaching Pip, your virtual helper robot, where everyday objects belong.",
+  "defaultCaptions": {
+    "x": "Just built Tidy Mansion for Play with Purposes! Start in a small 3D study room, teach Pip your virtual robot where everyday objects belong, and unlock bigger mansion rooms together.",
+    "facebook": "Play Tidy Mansion — tidy cozy 3D rooms and teach Pip, a friendly virtual helper robot, where everyday items belong as you unlock bigger rooms across the mansion!",
+    "reddit": "Tidy Mansion: A cozy 3D room-tidying game where you teach a virtual helper robot named Pip by playing—starting in a small tutorial study and unlocking bigger mansion rooms.",
+    "discord": "Tidy cozy 3D mansion rooms and teach Pip your virtual helper robot where everyday objects belong in Tidy Mansion!"
+  },
+  "assets": {
+    "og": "assets/share/og.png",
+    "favicon": "assets/share/favicon.png"
+  }
+}

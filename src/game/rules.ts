@@ -1,99 +1,215 @@
 import { CONFIG } from './config'
+import { ALL_CATEGORIES, CATEGORIES, ROOMS, type ItemCategory } from './rooms'
 
-/**
- * Pure run rules: score, combo, lives, clock, win/lose. No three.js, no Rapier, no DOM — the
- * scene reports events and reads the resulting state, and unit tests cover every rule here.
- */
-export type RunPhase = 'playing' | 'won' | 'lost'
-export type LoseReason = 'time' | 'lives'
+export type Phase = 'playing' | 'room_complete' | 'won'
+
+export type TeachingRecord = {
+  timestampSec: number
+  roomId: string
+  roomName: string
+  itemId: string
+  category: ItemCategory
+  objectLabel: string
+  zoneLabel: string
+  actor: 'player' | 'robot'
+  taughtNewRule: boolean
+}
 
 export type RunState = {
-  unranked: boolean
-  phase: RunPhase
-  loseReason?: LoseReason
+  phase: Phase
+  roomIndex: number
+  totalRooms: number
+  roomTidied: number
+  roomTotal: number
+  totalTidied: number
+  grandTotalItems: number
   score: number
-  lives: number
-  timeLeft: number
-  elapsed: number
-  collected: number
-  total: number
   combo: number
   comboTimer: number
-  invulnerable: number
-  /** End-of-run bonuses (already included in `score`), kept separate for the results screen. */
-  timeBonus: number
-  lifeBonus: number
+  elapsed: number
+  roomElapsed: number
+  learnedRules: ItemCategory[]
+  playerPlacements: number
+  robotPlacements: number
+  mistakes: number
+  speedBonus: number
+  mansionBonus: number
+  trainingLog: TeachingRecord[]
+  /** True when a non-default GAMEPLAY Tweak value was active at any point in this run. */
+  unranked: boolean
 }
 
-export function createRun(totalCores: number, rules = CONFIG): RunState {
+export const TOTAL_MANSION_ITEMS = ROOMS.reduce((sum, r) => sum + r.items.length, 0)
+
+export function createRun(roomIndex = 0): RunState {
+  const room = ROOMS[Math.max(0, Math.min(ROOMS.length - 1, roomIndex))]
   return {
-    unranked: false,
     phase: 'playing',
+    roomIndex: room.index,
+    totalRooms: ROOMS.length,
+    roomTidied: 0,
+    roomTotal: room.items.length,
+    totalTidied: 0,
+    grandTotalItems: TOTAL_MANSION_ITEMS,
     score: 0,
-    lives: rules.run.lives,
-    timeLeft: rules.run.seconds,
-    elapsed: 0,
-    collected: 0,
-    total: totalCores,
     combo: 0,
     comboTimer: 0,
-    invulnerable: 0,
-    timeBonus: 0,
-    lifeBonus: 0,
+    elapsed: 0,
+    roomElapsed: 0,
+    learnedRules: [],
+    playerPlacements: 0,
+    robotPlacements: 0,
+    mistakes: 0,
+    speedBonus: 0,
+    mansionBonus: 0,
+    trainingLog: [],
+    unranked: false,
   }
 }
 
-export function tick(s: RunState, dt: number): RunState {
-  if (s.phase !== 'playing') return s
-  const timeLeft = Math.max(0, s.timeLeft - dt)
-  const comboTimer = Math.max(0, s.comboTimer - dt)
-  const next: RunState = {
-    ...s,
-    timeLeft,
-    elapsed: s.elapsed + dt,
+export type PlaceOutcome = {
+  state: RunState
+  points: number
+  taughtNewRule: boolean
+  roomCleared: boolean
+  mansionWon: boolean
+}
+
+/**
+ * Record a valid object placement into its matching furniture zone.
+ * If performed by the player on an unlearned category, the robot learns that rule permanently!
+ */
+export function recordPlacement(
+  state: RunState,
+  itemId: string,
+  category: ItemCategory,
+  actor: 'player' | 'robot',
+): PlaceOutcome {
+  if (state.phase !== 'playing') {
+    return { state, points: 0, taughtNewRule: false, roomCleared: false, mansionWon: false }
+  }
+  const room = ROOMS[state.roomIndex]
+  const meta = CATEGORIES[category]
+  const alreadyKnown = state.learnedRules.includes(category)
+  const taughtNewRule = actor === 'player' && !alreadyKnown
+
+  const combo = Math.min(CONFIG.score.comboMax, state.comboTimer > 0 ? state.combo + 1 : 1)
+  const basePoints = actor === 'robot' ? CONFIG.score.robotAssist : CONFIG.score.placeItem
+  const points = basePoints * combo + (taughtNewRule ? CONFIG.score.teachBonus : 0)
+
+  const roomTidied = Math.min(state.roomTotal, state.roomTidied + 1)
+  const totalTidied = state.totalTidied + 1
+  const learnedRules = taughtNewRule ? [...state.learnedRules, category] : state.learnedRules
+
+  const record: TeachingRecord = {
+    timestampSec: Number(state.elapsed.toFixed(2)),
+    roomId: room.id,
+    roomName: room.name,
+    itemId,
+    category,
+    objectLabel: meta.label,
+    zoneLabel: meta.zoneLabel,
+    actor,
+    taughtNewRule,
+  }
+
+  let phase: Phase = 'playing'
+  let speedBonus = state.speedBonus
+  let mansionBonus = state.mansionBonus
+  let score = state.score + points
+  const roomCleared = roomTidied >= state.roomTotal
+  let mansionWon = false
+
+  if (roomCleared) {
+    const roomParLeft = Math.max(0, Math.ceil(CONFIG.run.parSeconds / ROOMS.length - state.roomElapsed))
+    const bonus = roomParLeft * CONFIG.score.speedBonusPerSec
+    speedBonus += bonus
+    score += bonus
+    if (state.roomIndex >= ROOMS.length - 1) {
+      phase = 'won'
+      mansionWon = true
+      mansionBonus = CONFIG.run.mansionBonus
+      score += mansionBonus
+    } else {
+      phase = 'room_complete'
+    }
+  }
+
+  return {
+    points,
+    taughtNewRule,
+    roomCleared,
+    mansionWon,
+    state: {
+      ...state,
+      phase,
+      roomTidied,
+      totalTidied,
+      score,
+      combo,
+      comboTimer: CONFIG.score.comboWindow,
+      learnedRules,
+      playerPlacements: state.playerPlacements + (actor === 'player' ? 1 : 0),
+      robotPlacements: state.robotPlacements + (actor === 'robot' ? 1 : 0),
+      speedBonus,
+      mansionBonus,
+      trainingLog: [...state.trainingLog, record],
+    },
+  }
+}
+
+/** Record an incorrect drop-zone attempt so the robot and UI can gently guide the player. */
+export function recordMistake(state: RunState): RunState {
+  if (state.phase !== 'playing') return state
+  return { ...state, mistakes: state.mistakes + 1, combo: 0, comboTimer: 0 }
+}
+
+/** Advance into the next, bigger mansion room while carrying over Pip's learned rules and score! */
+export function advanceToNextRoom(state: RunState): RunState {
+  if (state.roomIndex >= ROOMS.length - 1) return state
+  const nextIndex = state.roomIndex + 1
+  const nextRoom = ROOMS[nextIndex]
+  return {
+    ...state,
+    phase: 'playing',
+    roomIndex: nextIndex,
+    roomTidied: 0,
+    roomTotal: nextRoom.items.length,
+    roomElapsed: 0,
+    combo: 0,
+    comboTimer: 0,
+  }
+}
+
+export function tick(state: RunState, dt: number): RunState {
+  if (state.phase !== 'playing') return state
+  const comboTimer = Math.max(0, state.comboTimer - dt)
+  return {
+    ...state,
+    elapsed: state.elapsed + dt,
+    roomElapsed: state.roomElapsed + dt,
     comboTimer,
-    combo: comboTimer > 0 ? s.combo : 0,
-    invulnerable: Math.max(0, s.invulnerable - dt),
+    combo: comboTimer > 0 ? state.combo : 0,
   }
-  if (timeLeft <= 0) return { ...next, phase: 'lost', loseReason: 'time' }
-  return next
 }
 
-/** A core was picked up. Returns the new state and the points it was worth (for popups). */
-export function collect(s: RunState, rules = CONFIG): { state: RunState; points: number } {
-  if (s.phase !== 'playing') return { state: s, points: 0 }
-  const combo = Math.min(rules.score.comboMax, s.comboTimer > 0 ? s.combo + 1 : 1)
-  const points = rules.score.core * combo
-  const collected = s.collected + 1
-  let next: RunState = { ...s, score: s.score + points, combo, comboTimer: rules.score.comboWindow, collected }
-  if (collected >= s.total) {
-    const timeBonus = Math.ceil(next.timeLeft) * rules.score.timeBonus
-    const lifeBonus = next.lives * rules.score.lifeBonus
-    next = { ...next, phase: 'won', timeBonus, lifeBonus, score: next.score + timeBonus + lifeBonus }
+export function tidyPercent(state: RunState): number {
+  if (state.roomTotal <= 0) return 100
+  return Math.round((state.roomTidied / state.roomTotal) * 100)
+}
+
+export function stars(state: RunState): 0 | 1 | 2 | 3 {
+  if (state.phase !== 'won') return 0
+  if (state.learnedRules.length >= ALL_CATEGORIES.length && state.mistakes <= 2 && state.elapsed <= CONFIG.run.parSeconds) {
+    return 3
   }
-  return { state: next, points }
-}
-
-/** The player was hit or fell. Ignored while invulnerable unless `fell` (falling always costs a life). */
-export function damage(s: RunState, fell = false, rules = CONFIG): { state: RunState; hurt: boolean } {
-  if (s.phase !== 'playing') return { state: s, hurt: false }
-  if (!fell && s.invulnerable > 0) return { state: s, hurt: false }
-  const lives = s.lives - 1
-  const next: RunState = { ...s, lives, combo: 0, comboTimer: 0, invulnerable: rules.run.invulnerable }
-  if (lives <= 0) return { state: { ...next, lives: 0, phase: 'lost', loseReason: 'lives' }, hurt: true }
-  return { state: next, hurt: true }
-}
-
-/** Star rating on the results screen: 1 for finishing, +1 at half time left, +1 with no hits. */
-export function stars(s: RunState, rules = CONFIG): number {
-  if (s.phase !== 'won') return 0
-  let n = 1
-  if (s.timeLeft >= rules.run.seconds / 2) n += 1
-  if (s.lives === rules.run.lives) n += 1
-  return n
+  if (state.learnedRules.length >= ALL_CATEGORIES.length - 1 && state.mistakes <= 6) {
+    return 2
+  }
+  return 1
 }
 
 export function formatClock(seconds: number): string {
-  const whole = Math.max(0, Math.ceil(seconds))
-  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`
+  const s = Math.max(0, Math.floor(seconds))
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 }

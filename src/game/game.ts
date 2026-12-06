@@ -1,93 +1,178 @@
 import * as THREE from 'three'
 import type { Audio } from '../engine/audio'
 import type { Input } from '../engine/input'
-import { Physics, RAPIER } from '../engine/physics'
 import type { Renderer } from '../engine/renderer'
 import type { Quality } from '../engine/save'
-import { FollowCamera } from './camera'
-import { Collectibles } from './collectibles'
+import type { ModelKey, StagedAssetPool } from './assetManifest'
+import { RoomCamera } from './camera'
 import { CONFIG } from './config'
-import { tuning } from './tuning'
-import { Drones } from './drones'
 import { Effects } from './fx'
-import { Player, type PlayerEvent } from './player'
-import { collect, createRun, damage, tick, type RunState } from './rules'
-import { World } from './world'
+import { HelperRobot } from './robot'
+import { buildRoom, type BuiltRoom, type BuiltZone } from './roomBuilder'
+import { CATEGORIES, ROOMS, type ClutterItemDef, type ItemCategory } from './rooms'
+import {
+  advanceToNextRoom,
+  createRun,
+  recordMistake,
+  recordPlacement,
+  tick,
+  type RunState,
+} from './rules'
+import { tuning } from './tuning'
 
 export type Mode = 'attract' | 'playing' | 'paused' | 'ended'
-export type Hint = 'move' | 'look' | 'jump' | 'dash' | 'cores'
-export type Compass = { angle: number; distance: number; rise: number }
+
+export type HudSnapshot = {
+  run: RunState
+  roomName: string
+  roomSizeLabel: string
+  roomSubtitle: string
+  nextRoomName: string | null
+  heldLabel: string | null
+  heldCategory: ItemCategory | null
+  hoverHint: string | null
+  tutorialMessage: string | null
+  robotAssistEnabled: boolean
+  robotBubble: string
+  robotScreenPos: { x: number; y: number } | null
+  doorUnlocked: boolean
+}
 
 export type GameHooks = {
-  popup(text: string, screen: { x: number; y: number }, kind: 'score' | 'hurt'): void
-  hurt(): void
-  hint(hint: Hint | null): void
-  /** The first-run tutorial reached its last step. */
+  popup(text: string, screen: { x: number; y: number }, kind: 'score' | 'teach' | 'robot' | 'wrong'): void
+  banner(text: string): void
+  roomCleared(run: RunState, currentRoomName: string, nextRoomName: string): void
   tutorialDone(): void
   end(run: RunState): void
 }
 
+type ItemVisualState = 'floor' | 'player_held' | 'robot_carried' | 'arcing' | 'tidied'
+
+type SceneItem = {
+  def: ClutterItemDef
+  root: THREE.Group
+  visual: THREE.Object3D
+  ringMesh: THREE.Mesh
+  ringMat: THREE.MeshBasicMaterial
+  hitMesh: THREE.Mesh
+  state: ItemVisualState
+  floorPos: THREE.Vector3
+  arcStart: THREE.Vector3
+  arcEnd: THREE.Vector3
+  arcT: number
+  arcTargetRotY: number
+  assignedZoneId: string | null
+}
+
 /**
- * One playable scene: owns world, physics, player, camera, enemies and the run rules, and
- * translates simulation events into audio, particles and UI hooks. `main.ts` drives it from the
- * fixed-step loop; the UI never reaches inside.
+ * Tidy Mansion 3D scene controller.
+ * Manages cozy sunlit mansion rooms, raycast pick-up & place interactions, Pip the animated
+ * virtual helper robot, learning demonstrations, and seamless small-to-big room progression.
  */
 export class Game {
   mode: Mode = 'attract'
-  run: RunState
+  run: RunState = createRun(0)
   reducedMotion = false
-  private readonly physics: Physics
-  private readonly world: World
-  private readonly player: Player
-  private readonly cam: FollowCamera
-  private readonly cores: Collectibles
-  private readonly drones: Drones
+  robotAssistEnabled = true
+
+  readonly scene = new THREE.Scene()
+  readonly cam = new RoomCamera()
+  readonly robot = new HelperRobot()
+
   private readonly fx = new Effects()
-  private simTime = 0
+  private readonly sun: THREE.DirectionalLight
+  private readonly hemi: THREE.HemisphereLight
+  private readonly fill: THREE.DirectionalLight
+  private readonly raycaster = new THREE.Raycaster()
+  private readonly ndc = new THREE.Vector2()
+
+  private builtRoom?: BuiltRoom
+  private items: SceneItem[] = []
+  private itemsGroup = new THREE.Group()
+  private heldItemId: string | null = null
+  private hoveredItemId: string | null = null
+  private hoveredZoneId: string | null = null
+  private hoveredDoor = false
+
   private time = 0
-  private tutorial: Hint | null = null
-  private tutorialLook = 0
-  private tutorialStart = new THREE.Vector3()
-  private readonly down = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 })
+  private doorOpenProgress = 0
+  private isDraggingOrbit = false
+  private pointerDownPos = { x: 0, y: 0 }
+  private lastPointerPos = { x: 0, y: 0 }
+  private pointerDragged = false
+  private pointerButton = 0
+  private sensitivity = 1
+  private invertY = false
+  private loadingNextRoom = false
 
   constructor(
     private readonly renderer: Renderer,
     private readonly input: Input,
     private readonly audio: Audio,
+    private readonly pool: StagedAssetPool,
     private readonly hooks: GameHooks,
   ) {
-    this.physics = new Physics(CONFIG.player.gravity)
-    this.world = new World(this.physics, renderer.shadowMapSize)
-    this.player = new Player(this.physics, this.world.spawn, this.world.movers)
-    this.cam = new FollowCamera(this.physics, this.player.collider)
-    this.cores = new Collectibles(this.world.coreSpots)
-    this.drones = new Drones(this.physics, this.world.droneRoutes)
-    this.world.scene.add(this.player.root, this.player.shadowMesh, this.cores.group, this.drones.group, this.fx.mesh)
-    this.run = createRun(this.cores.total)
-    this.cam.reset(this.world.spawn, 0.6)
+    this.scene.background = new THREE.Color('#282032')
+
+    this.hemi = new THREE.HemisphereLight('#fff4e0', '#4a3748', 0.95)
+    this.sun = new THREE.DirectionalLight('#ffebc8', 1.85)
+    this.sun.position.set(8.5, 13.5, 7.0)
+    this.sun.castShadow = true
+    this.sun.shadow.mapSize.set(renderer.shadowMapSize, renderer.shadowMapSize)
+    this.sun.shadow.camera.near = 1
+    this.sun.shadow.camera.far = 40
+    const d = 11
+    this.sun.shadow.camera.left = -d
+    this.sun.shadow.camera.right = d
+    this.sun.shadow.camera.top = d
+    this.sun.shadow.camera.bottom = -d
+    this.sun.shadow.bias = -0.0008
+
+    this.fill = new THREE.DirectionalLight('#a8c8e8', 0.45)
+    this.fill.position.set(-9, 6, -6)
+
+    this.scene.add(this.hemi, this.sun, this.fill, this.itemsGroup, this.robot.root, this.fx.mesh)
+
+    const robotGltf = this.pool.models.get('helper_robot')
+    if (robotGltf) this.robot.attachModel(robotGltf)
+
+    this.loadRoomScene(0, true)
+    this.bindCanvasPointer()
   }
 
   get camera(): THREE.PerspectiveCamera {
     return this.cam.camera
   }
 
-  /** Begin (or restart) a run. `tutorial` shows first-time control hints. */
-  start(tutorial: boolean): void {
+  applyPointerSettings(sensitivity: number, invertY: boolean): void {
+    this.sensitivity = sensitivity
+    this.invertY = invertY
+  }
+
+  setQuality(quality: Quality): void {
+    this.renderer.applyQuality(quality)
+    const size = this.renderer.shadowMapSize
+    this.sun.shadow.map?.dispose()
+    this.sun.shadow.map = null
+    this.sun.shadow.mapSize.set(size, size)
+    this.scene.traverse(obj => {
+      const material = (obj as THREE.Mesh).material
+      for (const m of Array.isArray(material) ? material : material ? [material] : []) m.needsUpdate = true
+    })
+  }
+
+  start(): void {
     tuning.activate('run')
-    this.cores.reset()
-    this.fx.clear()
-    this.player.teleport(this.world.spawn)
-    this.player.facing = 0
-    this.cam.pitch = 0.42
-    this.cam.reset(this.world.spawn, 0)
-    this.run = { ...createRun(this.cores.total), unranked: tuning.unranked }
+    this.run = { ...createRun(0), unranked: tuning.unranked }
     this.mode = 'playing'
+    this.robotAssistEnabled = true
+    this.heldItemId = null
+    this.hoveredItemId = null
+    this.hoveredZoneId = null
+    this.fx.clear()
+    this.loadRoomScene(0, true)
     this.input.endFrame()
-    this.input.takeLook()
-    this.tutorial = tutorial ? 'move' : null
-    this.tutorialLook = 0
-    this.tutorialStart.copy(this.world.spawn)
-    this.hooks.hint(this.tutorial)
+    this.pool.prefetchLaterRooms()
   }
 
   pause(): void {
@@ -98,194 +183,734 @@ export class Game {
     if (this.mode !== 'paused') return
     this.mode = 'playing'
     this.input.endFrame()
-    this.input.takeLook()
   }
 
   toTitle(): void {
     this.mode = 'attract'
-    this.hooks.hint(null)
+    this.heldItemId = null
+    this.hoveredItemId = null
+    this.hoveredZoneId = null
+    this.loadRoomScene(0, false)
   }
 
-  setQuality(quality: Quality): void {
-    this.renderer.applyQuality(quality)
-    const size = this.renderer.shadowMapSize
-    const shadow = this.world.sun.shadow
-    shadow.map?.dispose()
-    shadow.map = null
-    shadow.mapSize.set(size, size)
-    // Shadow support is compiled into shaders: recompile after toggling shadows at runtime.
-    this.world.scene.traverse(obj => {
-      const material = (obj as THREE.Mesh).material
-      for (const m of Array.isArray(material) ? material : material ? [material] : []) m.needsUpdate = true
+  toggleRobotAssist(): boolean {
+    this.robotAssistEnabled = !this.robotAssistEnabled
+    if (!this.robotAssistEnabled && this.robot.state === 'walk_to_item') {
+      this.robot.cancelTask('Pausing assist! Just toggle me back on anytime.')
+    }
+    this.audio.play('ui')
+    return this.robotAssistEnabled
+  }
+
+  /** Advance from a completed room into the next bigger mansion room. */
+  async continueToNextRoom(): Promise<boolean> {
+    if (this.loadingNextRoom) return false
+    if (this.run.phase !== 'room_complete') return false
+    const nextIdx = this.run.roomIndex + 1
+    if (nextIdx >= ROOMS.length) return false
+
+    this.loadingNextRoom = true
+    try {
+      await this.pool.loadStage(nextIdx)
+      this.run = advanceToNextRoom(this.run)
+      this.heldItemId = null
+      this.hoveredItemId = null
+      this.hoveredZoneId = null
+      this.hoveredDoor = false
+      this.fx.clear()
+      this.loadRoomScene(nextIdx, true)
+      this.audio.play('door')
+      const room = ROOMS[nextIdx]
+      this.hooks.banner(`Welcome to the ${room.name}!`)
+      if (nextIdx === 1) this.hooks.tutorialDone()
+      return true
+    } finally {
+      this.loadingNextRoom = false
+    }
+  }
+
+  private loadRoomScene(roomIndex: number, snapCam: boolean): void {
+    if (this.builtRoom) {
+      this.scene.remove(this.builtRoom.group)
+      this.builtRoom.dispose()
+      this.builtRoom = undefined
+    }
+    this.clearItems()
+
+    const roomDef = ROOMS[roomIndex]
+    const built = buildRoom(roomDef)
+    this.builtRoom = built
+    this.scene.add(built.group)
+    this.doorOpenProgress = 0
+
+    // Match room lighting & backdrop mood
+    this.scene.background = new THREE.Color(roomDef.palette.fog)
+    this.hemi.color.set(roomDef.palette.ambient)
+    this.sun.color.set(roomDef.palette.sun)
+    const shadowExtent = Math.max(roomDef.width, roomDef.depth) * 0.72 + 2
+    this.sun.shadow.camera.left = -shadowExtent
+    this.sun.shadow.camera.right = shadowExtent
+    this.sun.shadow.camera.top = shadowExtent
+    this.sun.shadow.camera.bottom = -shadowExtent
+    this.sun.shadow.camera.updateProjectionMatrix()
+
+    this.cam.frameRoom(
+      roomDef.cameraTarget,
+      roomDef.cameraDistance,
+      roomDef.cameraYaw,
+      roomDef.cameraPitch,
+      snapCam,
+    )
+
+    this.robot.resetForRoom(roomDef.robotStart, this.run.learnedRules.length)
+
+    // Spawn all messy 3D items for this room
+    for (const itemDef of roomDef.items) {
+      this.spawnItem(itemDef)
+    }
+  }
+
+  private clearItems(): void {
+    while (this.itemsGroup.children.length > 0) {
+      this.itemsGroup.remove(this.itemsGroup.children[0])
+    }
+    this.items = []
+  }
+
+  private spawnItem(def: ClutterItemDef): void {
+    const meta = CATEGORIES[def.category]
+    const root = new THREE.Group()
+    root.position.set(def.pos[0], def.pos[1], def.pos[2])
+
+    let visual: THREE.Object3D
+    const gltf = this.pool.models.get(meta.modelKey as ModelKey)
+    if (gltf) {
+      visual = gltf.scene.clone(true)
+      visual.updateMatrixWorld(true)
+      const box = new THREE.Box3().setFromObject(visual)
+      const size = box.getSize(new THREE.Vector3())
+      const maxDim = Math.max(size.x, size.y, size.z, 0.01)
+      const scale = meta.targetSize / maxDim
+      visual.scale.setScalar(scale)
+      visual.updateMatrixWorld(true)
+      const scaledBox = new THREE.Box3().setFromObject(visual)
+      const center = scaledBox.getCenter(new THREE.Vector3())
+      visual.position.set(-center.x, -scaledBox.min.y, -center.z)
+      visual.rotation.y = def.rotY
+
+      visual.traverse(obj => {
+        const mesh = obj as THREE.Mesh
+        if (!mesh.isMesh) return
+        mesh.castShadow = true
+        mesh.receiveShadow = true
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+        const clonedMats = mats.map(m => {
+          const copy = m.clone()
+          if ('roughness' in copy) {
+            const sm = copy as THREE.MeshStandardMaterial
+            sm.roughness = Math.max(0.62, sm.roughness)
+            sm.metalness = Math.min(0.22, sm.metalness)
+            if (def.tintHex && sm.color) sm.color.multiply(new THREE.Color(def.tintHex))
+          }
+          return copy
+        })
+        mesh.material = Array.isArray(mesh.material) ? clonedMats : clonedMats[0]
+      })
+    } else {
+      // Fallback geometry if model isn't loaded yet
+      const box = new THREE.Mesh(
+        new THREE.BoxGeometry(meta.targetSize * 0.8, meta.targetSize * 0.6, meta.targetSize * 0.8),
+        new THREE.MeshStandardMaterial({ color: meta.accentHex, roughness: 0.72 }),
+      )
+      box.position.y = meta.targetSize * 0.3
+      box.castShadow = true
+      visual = box
+    }
+
+    const holder = new THREE.Group()
+    holder.add(visual)
+    root.add(holder)
+
+    // Floor selection/highlight ring beneath messy item
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: '#ffd666',
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    })
+    const ringRadius = Math.max(0.26, meta.targetSize * 0.72)
+    const ringMesh = new THREE.Mesh(new THREE.RingGeometry(ringRadius * 0.76, ringRadius, 24), ringMat)
+    ringMesh.rotation.x = -Math.PI / 2
+    ringMesh.position.y = 0.032
+    root.add(ringMesh)
+
+    // Generous click hit sphere for crisp, joyful picking
+    const hitMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(Math.max(0.42, meta.targetSize * 0.95), 10, 8),
+      new THREE.MeshBasicMaterial({ visible: false }),
+    )
+    hitMesh.position.y = Math.max(0.25, meta.targetSize * 0.45)
+    hitMesh.userData = { kind: 'item', itemId: def.id }
+    root.add(hitMesh)
+
+    this.itemsGroup.add(root)
+    this.items.push({
+      def,
+      root,
+      visual: holder,
+      ringMesh,
+      ringMat,
+      hitMesh,
+      state: 'floor',
+      floorPos: new THREE.Vector3(def.pos[0], def.pos[1], def.pos[2]),
+      arcStart: new THREE.Vector3(),
+      arcEnd: new THREE.Vector3(),
+      arcT: 0,
+      arcTargetRotY: 0,
+      assignedZoneId: null,
     })
   }
 
-  step(dt: number): void {
-    this.simTime += dt
-    // Presses are always consumed so a jump pressed in a menu never fires on resume.
-    const jumpPressed = this.input.consume('jump')
-    const dashPressed = this.input.consume('dash')
-    const playing = this.mode === 'playing'
-    const rage = playing && this.run.timeLeft <= CONFIG.drones.rageAt
+  // ─── Pointer / Raycast Interaction ─────────────────────────────────────────
 
-    this.world.stepMovers(this.simTime)
-    const events: PlayerEvent[] = []
-    if (playing) {
-      this.player.step(
-        dt,
-        {
-          moveX: this.input.move.x,
-          moveY: this.input.move.y,
-          sprint: this.input.held('sprint'),
-          jumpPressed,
-          jumpHeld: this.input.held('jump'),
-          dashPressed,
-        },
-        this.cam.yaw,
-        events,
-      )
+  private bindCanvasPointer(): void {
+    const canvas = this.renderer.canvas
+    canvas.addEventListener('contextmenu', e => e.preventDefault())
+
+    canvas.addEventListener('pointerdown', e => {
+      if (this.mode !== 'playing') return
+      this.audio.unlock()
+      this.pointerDownPos = { x: e.clientX, y: e.clientY }
+      this.lastPointerPos = { x: e.clientX, y: e.clientY }
+      this.pointerDragged = false
+      this.pointerButton = e.button
+      this.isDraggingOrbit = true
+      canvas.setPointerCapture(e.pointerId)
+    })
+
+    canvas.addEventListener('pointermove', e => {
+      if (this.mode !== 'playing') return
+      this.updateHover(e.clientX, e.clientY)
+      if (!this.isDraggingOrbit) return
+      const dx = e.clientX - this.lastPointerPos.x
+      const dy = e.clientY - this.lastPointerPos.y
+      this.lastPointerPos = { x: e.clientX, y: e.clientY }
+      const totalDrag = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y)
+      if (totalDrag > 6 || this.pointerButton === 2) {
+        this.pointerDragged = true
+        const scale = 0.006 * this.sensitivity * CONFIG.camera.rotateSpeed
+        const pitchSign = this.invertY ? -1 : 1
+        this.cam.orbit(-dx * scale, dy * scale * pitchSign)
+      }
+    })
+
+    canvas.addEventListener('pointerup', e => {
+      if (this.isDraggingOrbit) {
+        this.isDraggingOrbit = false
+        try {
+          canvas.releasePointerCapture(e.pointerId)
+        } catch {
+          // ignore if capture was already lost
+        }
+      }
+      if (this.mode !== 'playing') return
+
+      // Right-click drops held item cleanly
+      if (this.pointerButton === 2 && !this.pointerDragged) {
+        if (this.heldItemId) this.dropHeldItem()
+        return
+      }
+      if (!this.pointerDragged && this.pointerButton === 0) {
+        this.handleClickAt(e.clientX, e.clientY)
+      }
+    })
+
+    canvas.addEventListener(
+      'wheel',
+      e => {
+        if (this.mode !== 'playing') return
+        e.preventDefault()
+        this.cam.zoom(Math.sign(e.deltaY) * 0.9)
+      },
+      { passive: false },
+    )
+  }
+
+  private raycastTargets(clientX: number, clientY: number): THREE.Intersection[] {
+    const rect = this.renderer.canvas.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return []
+    this.ndc.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    )
+    this.raycaster.setFromCamera(this.ndc, this.cam.camera)
+
+    const targets: THREE.Object3D[] = []
+    for (const item of this.items) {
+      if (item.state === 'floor') targets.push(item.hitMesh)
     }
-    this.drones.step(dt, rage)
-    this.physics.step(dt)
+    if (this.builtRoom) {
+      for (const z of this.builtRoom.zones) targets.push(z.hitMesh)
+      if (this.run.phase === 'room_complete') targets.push(this.builtRoom.doorHitMesh)
+    }
+    targets.push(this.robot.hitMesh)
+    return this.raycaster.intersectObjects(targets, false)
+  }
+
+  private updateHover(clientX: number, clientY: number): void {
+    const hits = this.raycastTargets(clientX, clientY)
+    this.hoveredItemId = null
+    this.hoveredZoneId = null
+    this.hoveredDoor = false
+
+    // Prioritize zones when holding an item, otherwise prioritize floor items
+    if (this.heldItemId) {
+      const zoneHit = hits.find(h => h.object.userData?.kind === 'zone')
+      if (zoneHit) {
+        this.hoveredZoneId = zoneHit.object.userData.zoneId
+        this.renderer.canvas.style.cursor = 'pointer'
+        return
+      }
+    }
+
+    for (const h of hits) {
+      const kind = h.object.userData?.kind
+      if (kind === 'door' && this.run.phase === 'room_complete') {
+        this.hoveredDoor = true
+        this.renderer.canvas.style.cursor = 'pointer'
+        return
+      }
+      if (kind === 'item') {
+        this.hoveredItemId = h.object.userData.itemId
+        this.renderer.canvas.style.cursor = 'pointer'
+        return
+      }
+      if (kind === 'zone') {
+        this.hoveredZoneId = h.object.userData.zoneId
+        this.renderer.canvas.style.cursor = this.heldItemId ? 'pointer' : 'default'
+        return
+      }
+      if (kind === 'robot') {
+        this.renderer.canvas.style.cursor = 'pointer'
+        return
+      }
+    }
+    this.renderer.canvas.style.cursor = this.isDraggingOrbit ? 'grabbing' : 'grab'
+  }
+
+  private handleClickAt(clientX: number, clientY: number): void {
+    const hits = this.raycastTargets(clientX, clientY)
+    if (hits.length === 0) return
+
+    // Clicking the unlocked Mansion Door advances into the next bigger room!
+    if (this.run.phase === 'room_complete' && hits.some(h => h.object.userData?.kind === 'door')) {
+      void this.continueToNextRoom()
+      return
+    }
+
+    // If holding an item, clicking a furniture drop zone attempts placement!
+    if (this.heldItemId) {
+      const zoneHit = hits.find(h => h.object.userData?.kind === 'zone')
+      if (zoneHit) {
+        this.tryPlaceHeldInZone(zoneHit.object.userData.zoneId)
+        return
+      }
+    }
+
+    // Clicking a floor item picks it up (replacing any currently held item cleanly)
+    const itemHit = hits.find(h => h.object.userData?.kind === 'item')
+    if (itemHit) {
+      this.pickUpItem(itemHit.object.userData.itemId)
+      return
+    }
+
+    // Clicking Pip makes Pip wave hello
+    const robotHit = hits.find(h => h.object.userData?.kind === 'robot')
+    if (robotHit) {
+      this.robot.waveHello(this.run.learnedRules.length)
+      this.audio.play('robot')
+      this.fx.burst(this.robot.root.position.clone().setY(1.2), '#5ee8de', 12, 3.5)
+    }
+  }
+
+  /** Programmatic & interactive pickup of a floor item by ID. */
+  pickUpItem(itemId: string): boolean {
+    if (this.run.phase !== 'playing') return false
+    const item = this.items.find(i => i.def.id === itemId && i.state === 'floor')
+    if (!item) return false
+    if (this.heldItemId && this.heldItemId !== itemId) {
+      this.dropHeldItem()
+    }
+    this.heldItemId = item.def.id
+    item.state = 'player_held'
+    this.audio.play('pickup')
+    this.fx.burst(item.root.position.clone().setY(0.35), '#ffd35c', 10, 3)
+
+    // If Pip was heading for this exact item, Pip cheerily yields it to the player
+    if (this.robot.targetItemId === item.def.id && !this.robot.carryingItemId) {
+      this.robot.cancelTask('Go ahead—show me where that goes!')
+    }
+    return true
+  }
+
+  dropHeldItem(): void {
+    if (!this.heldItemId) return
+    const item = this.items.find(i => i.def.id === this.heldItemId)
+    if (item && item.state === 'player_held') {
+      item.state = 'floor'
+      item.root.position.copy(item.floorPos)
+      item.visual.position.y = 0
+      item.visual.scale.setScalar(1)
+    }
+    this.heldItemId = null
+    this.audio.play('ui')
+  }
+
+  /** Attempt placing the player's currently held item onto the chosen furniture zone. */
+  tryPlaceHeldInZone(zoneId: string): boolean {
+    if (this.run.phase !== 'playing' || !this.heldItemId || !this.builtRoom) return false
+    const item = this.items.find(i => i.def.id === this.heldItemId)
+    const zone = this.builtRoom.zoneById.get(zoneId)
+    if (!item || !zone) return false
+
+    if (zone.def.category !== item.def.category) {
+      this.run = recordMistake(this.run)
+      this.audio.play('wrong')
+      this.cam.addShake(0.18)
+      const meta = CATEGORIES[item.def.category]
+      const screen = this.project(zone.group.position.clone().setY(1.2))
+      this.hooks.popup(`Try the ${meta.zoneLabel}!`, screen, 'wrong')
+      this.robot.reactWrongPlacement(`Hmm, ${meta.label}s belong on the ${meta.zoneLabel}!`)
+      return false
+    }
+
+    this.heldItemId = null
+    this.completeItemPlacement(item, zone, 'player')
+    return true
+  }
+
+  private completeItemPlacement(item: SceneItem, zone: BuiltZone, actor: 'player' | 'robot'): void {
+    const slotIdx = Math.min(zone.worldSlots.length - 1, zone.occupiedCount)
+    zone.occupiedCount += 1
+    const dest = zone.worldSlots[slotIdx].clone()
+
+    item.state = 'arcing'
+    item.arcStart.copy(item.root.position)
+    item.arcEnd.copy(dest)
+    item.arcT = 0
+    item.arcTargetRotY = zone.def.rotY
+    item.assignedZoneId = zone.def.id
+    item.ringMesh.visible = false
+
+    const outcome = recordPlacement(this.run, item.def.id, item.def.category, actor)
+    this.run = outcome.state
+
+    const meta = CATEGORIES[item.def.category]
+    const popPos = this.project(dest.clone().add(new THREE.Vector3(0, 0.45, 0)))
+
+    if (outcome.taughtNewRule) {
+      this.audio.play('teach')
+      this.fx.burst(dest, '#5ee8de', 34, 6.2)
+      this.hooks.popup(`+${outcome.points} TAUGHT PIP!`, popPos, 'teach')
+      this.hooks.banner(`Pip Learned: ${meta.ruleText}`)
+      this.robot.celebrateLearned(dest, meta.ruleText)
+    } else if (actor === 'robot') {
+      this.audio.play('robot')
+      this.fx.burst(dest, '#7ef9ff', 22, 4.8)
+      this.hooks.popup(`+${outcome.points} PIP ASSIST!`, popPos, 'robot')
+    } else {
+      this.audio.play('place')
+      this.fx.burst(dest, '#ffd35c', 22, 5.0)
+      const streak = this.run.combo > 1 ? ` ×${this.run.combo}` : ''
+      this.hooks.popup(`+${outcome.points}${streak}`, popPos, 'score')
+    }
+
+    if (outcome.mansionWon) {
+      this.mode = 'ended'
+      this.audio.play('win')
+      this.fx.burst(new THREE.Vector3(0, 1.8, 0), '#ffd35c', 65, 9)
+      if (this.builtRoom) this.robot.celebrateRoomCleared(this.builtRoom.doorGroup.position)
+      this.hooks.end(this.run)
+    } else if (outcome.roomCleared) {
+      this.audio.play('door')
+      if (this.builtRoom) {
+        this.robot.celebrateRoomCleared(this.builtRoom.doorGroup.position)
+        this.fx.burst(this.builtRoom.doorGroup.position.clone().setY(1.4), '#ffd35c', 50, 7.5)
+      }
+      const curRoom = ROOMS[this.run.roomIndex]
+      const nextRoom = ROOMS[this.run.roomIndex + 1]
+      if (nextRoom) {
+        this.hooks.roomCleared(this.run, curRoom.name, nextRoom.name)
+      }
+    }
+  }
+
+  // ─── Fixed-step Simulation ─────────────────────────────────────────────────
+
+  step(dt: number): void {
+    const playing = this.mode === 'playing'
     if (!playing) return
+
     this.run.unranked ||= tuning.unranked
 
-    const pos = this.player.position
-    for (const e of events) this.onPlayerEvent(e, pos)
+    // Keyboard camera orbit (WASD / Arrow keys / Q & E)
+    const moveX = this.input.move.x
+    const moveY = this.input.move.y
+    if (Math.abs(moveX) > 0.05 || Math.abs(moveY) > 0.05) {
+      this.cam.orbit(moveX * 1.45 * dt, moveY * 0.9 * dt)
+    }
 
-    for (const at of this.cores.collect(pos, CONFIG.player.radius + 0.75)) {
-      const result = collect(this.run)
-      this.run = result.state
-      this.audio.play('pickup')
-      this.fx.burst(at, '#ffd35c', 26, 7)
-      const combo = this.run.combo > 1 ? `  ×${this.run.combo}` : ''
-      this.hooks.popup(`+${result.points}${combo}`, this.project(at), 'score')
-      if (this.tutorial === 'cores') {
-        this.advanceTutorial(null)
-        this.hooks.tutorialDone()
+    if (this.run.phase === 'playing') {
+      this.run = tick(this.run, dt)
+    }
+
+    // Step Pip the Helper Robot!
+    this.robot.step(dt, {
+      canRequestTask:
+        this.run.phase === 'playing' &&
+        this.robotAssistEnabled &&
+        this.run.learnedRules.length > 0,
+      requestTask: () => {
+        tuning.activate('task')
+        return this.assignRobotNextTask()
+      },
+      getItemPos: itemId => {
+        const it = this.items.find(i => i.def.id === itemId && i.state === 'floor')
+        return it ? it.root.position : null
+      },
+      onPickUpItem: itemId => {
+        if (!this.builtRoom) return null
+        const it = this.items.find(i => i.def.id === itemId && i.state === 'floor')
+        if (!it) return null
+        const zone = this.builtRoom.zoneByCategory.get(it.def.category)
+        if (!zone) return null
+        it.state = 'robot_carried'
+        it.ringMesh.visible = false
+        this.audio.play('pickup')
+        return {
+          zoneStandPos: zone.robotStandWorld,
+          zoneLabel: zone.def.label,
+        }
+      },
+      onDeliverItem: itemId => {
+        if (!this.builtRoom) return
+        const it = this.items.find(i => i.def.id === itemId && i.state === 'robot_carried')
+        if (!it) return
+        const zone = this.builtRoom.zoneByCategory.get(it.def.category)
+        if (!zone) return
+        this.completeItemPlacement(it, zone, 'robot')
+      },
+    })
+
+    // Sync carried item to Pip's front carry anchor
+    if (this.robot.carryingItemId) {
+      const carried = this.items.find(i => i.def.id === this.robot.carryingItemId)
+      if (carried && carried.state === 'robot_carried') {
+        const carryWorld = new THREE.Vector3()
+        this.robot.carryAnchor.getWorldPosition(carryWorld)
+        carried.root.position.copy(carryWorld)
+        carried.visual.position.y = 0
+        carried.visual.rotation.y = this.robot.visualPivot.rotation.y
       }
     }
 
-    const hitFrom = this.drones.hits(pos, CONFIG.player.radius)[0]
-    if (hitFrom) {
-      const result = damage(this.run)
-      if (result.hurt) {
-        this.run = result.state
-        this.player.knockback(hitFrom)
-        this.onHurt(pos)
+    // Animate arcing items smoothly into furniture slots
+    for (const item of this.items) {
+      if (item.state === 'arcing') {
+        item.arcT = Math.min(1, item.arcT + dt * 3.1)
+        const ease = 1 - (1 - item.arcT) ** 3
+        item.root.position.lerpVectors(item.arcStart, item.arcEnd, ease)
+        item.root.position.y += Math.sin(item.arcT * Math.PI) * 0.65
+        item.visual.position.y = 0
+        item.visual.scale.setScalar(1 + Math.sin(item.arcT * Math.PI) * 0.14)
+        if (item.arcT >= 1) {
+          item.state = 'tidied'
+          item.root.position.copy(item.arcEnd)
+          item.visual.scale.setScalar(1)
+          item.visual.rotation.y = item.arcTargetRotY
+        }
       }
     }
 
-    if (pos.y < CONFIG.run.killY) {
-      this.run = damage(this.run, true).state
-      this.onHurt(pos)
-      if (this.run.phase === 'playing') {
-        this.player.teleport(this.player.safe)
-        this.cam.reset(this.player.safe)
-      }
-    }
-
-    this.run = tick(this.run, dt)
-    this.updateTutorial(pos)
-    if (this.run.phase !== 'playing') {
-      this.mode = 'ended'
-      this.hooks.hint(null)
-      this.audio.play(this.run.phase === 'won' ? 'win' : 'lose')
-      if (this.run.phase === 'won') this.fx.burst(pos.clone().setY(pos.y + 1), '#7ef9ff', 60, 10)
-      this.hooks.end(this.run)
+    // Smoothly swing open the Grand Mansion Door once the room is 100% tidy!
+    if (this.builtRoom) {
+      const wantOpen = this.run.phase === 'room_complete' || this.run.phase === 'won' ? 1 : 0
+      this.doorOpenProgress += (wantOpen - this.doorOpenProgress) * Math.min(1, dt * 3.2)
+      const angle = this.doorOpenProgress * 1.15
+      this.builtRoom.doorLeafLeft.rotation.y = -angle
+      this.builtRoom.doorLeafRight.rotation.y = angle
+      this.builtRoom.doorGlowMat.opacity = 0.12 + this.doorOpenProgress * (0.72 + Math.sin(this.time * 4) * 0.12)
     }
   }
 
-  render(alpha: number, frameSeconds: number): void {
+  private assignRobotNextTask(): boolean {
+    if (!this.builtRoom) return false
+    const learned = new Set(this.run.learnedRules)
+    let best: SceneItem | null = null
+    let bestDistSq = Infinity
+
+    for (const item of this.items) {
+      if (item.state !== 'floor') continue
+      if (!learned.has(item.def.category)) continue
+      const dSq = item.root.position.distanceToSquared(this.robot.root.position)
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq
+        best = item
+      }
+    }
+    if (!best) return false
+    const zone = this.builtRoom.zoneByCategory.get(best.def.category)
+    if (!zone) return false
+    const meta = CATEGORIES[best.def.category]
+    this.robot.assignTask(best.def.id, best.def.category, best.root.position, meta.label, zone.def.label)
+    return true
+  }
+
+  // ─── Per-frame Visual Render ───────────────────────────────────────────────
+
+  render(_alpha: number, frameSeconds: number): void {
     this.time += frameSeconds
-    this.physics.sync(alpha)
-    const target = this.player.root.position
     if (this.mode === 'attract') {
-      // Slow establishing orbit around the archipelago; the title menu sits on the left third.
-      const t = this.time * 0.045 + 0.9
-      const cam = this.cam.camera
-      cam.position.set(Math.sin(t) * 34, 15 + Math.sin(this.time * 0.2) * 1.5, -8 + Math.cos(t) * 34)
-      cam.lookAt(Math.sin(t + 1.9) * 6, 3, -8 + Math.cos(t + 1.9) * 6)
+      this.cam.updateAttract(this.time)
     } else {
-      const look = this.mode === 'playing' ? this.input.takeLook() : { x: 0, y: 0 }
-      if (this.mode === 'playing' && this.tutorial === 'look') {
-        // Measure total movement, so slow input and high refresh rates can complete the hint.
-        this.tutorialLook += Math.abs(look.x) + Math.abs(look.y)
-        if (this.tutorialLook > 0.05) this.advanceTutorial('jump')
-      }
-      this.cam.update(target, look, frameSeconds, false, this.reducedMotion)
+      this.cam.update(frameSeconds, this.reducedMotion)
     }
-    this.player.animate(frameSeconds, this.time, this.run.invulnerable > 0 && this.mode === 'playing', this.groundBelow(target))
-    this.cores.animate(frameSeconds)
-    this.drones.animate(frameSeconds, this.mode === 'playing' && this.run.timeLeft <= CONFIG.drones.rageAt)
+
+    this.robot.updateAnimation(frameSeconds)
     this.fx.update(frameSeconds)
-    this.world.update(frameSeconds, target)
-    this.renderer.render(this.world.scene, this.cam.camera)
+    this.updateHighlights()
+    this.renderer.render(this.scene, this.cam.camera)
   }
 
-  /** Direction to the nearest remaining core relative to the camera (HUD compass). */
-  compass(): Compass | null {
-    const pos = this.player.root.position
-    let best: THREE.Vector3 | undefined
-    let bestD = Infinity
-    for (const c of this.cores.remaining()) {
-      const d = c.distanceToSquared(pos)
-      if (d < bestD) {
-        bestD = d
-        best = c
+  private updateHighlights(): void {
+    const heldItem = this.heldItemId ? this.items.find(i => i.def.id === this.heldItemId) : null
+    const isTutorial = ROOMS[this.run.roomIndex]?.isTutorial ?? false
+    const pulse = 0.5 + 0.5 * Math.sin(this.time * 5.2)
+
+    // Highlight floor & held items
+    for (const item of this.items) {
+      if (item.state === 'player_held') {
+        item.visual.position.y = 0.85 + Math.sin(this.time * 4.5) * 0.08
+        item.visual.rotation.y += 0.018
+        item.visual.scale.setScalar(1.16)
+        item.ringMesh.visible = true
+        item.ringMat.color.set('#5ee8de')
+        item.ringMat.opacity = 0.75
+      } else if (item.state === 'floor') {
+        const hovered = item.def.id === this.hoveredItemId
+        const known = this.run.learnedRules.includes(item.def.category)
+        item.visual.position.y = hovered ? 0.14 + pulse * 0.06 : 0
+        item.visual.scale.setScalar(hovered ? 1.12 : 1)
+        item.ringMesh.visible = true
+        item.ringMat.color.set(hovered ? '#ffffff' : known ? '#5ee8de' : '#ffd35c')
+        item.ringMat.opacity = hovered ? 0.85 : 0.28 + pulse * 0.22
       }
     }
-    if (!best) return null
-    const toCore = Math.atan2(-(best.x - pos.x), -(best.z - pos.z))
-    let angle = toCore - this.cam.yaw
-    angle = Math.atan2(Math.sin(angle), Math.cos(angle))
-    return { angle, distance: Math.sqrt(bestD), rise: best.y - pos.y }
-  }
 
-  private onPlayerEvent(e: PlayerEvent, pos: THREE.Vector3): void {
-    const feet = pos.clone().setY(pos.y - CONFIG.player.halfHeight - CONFIG.player.radius)
-    if (e.type === 'jump') {
-      this.audio.play('jump')
-      this.fx.puff(feet, 0.3)
-      if (this.tutorial === 'jump') this.advanceTutorial('dash')
-    } else if (e.type === 'land') {
-      this.audio.play('land')
-      this.fx.puff(feet, e.impact)
-      if (e.impact > 0.5) this.cam.addShake(e.impact * 0.5)
-    } else if (e.type === 'dash') {
-      this.audio.play('dash')
-      this.fx.burst(pos, '#7ef9ff', 10, 3)
-      if (this.tutorial === 'dash') this.advanceTutorial('cores')
+    // Highlight furniture drop zones
+    if (this.builtRoom) {
+      for (const z of this.builtRoom.zones) {
+        const isHovered = z.def.id === this.hoveredZoneId
+        const isHeldMatch = heldItem ? z.def.category === heldItem.def.category : false
+        if (heldItem && (isTutorial ? isHeldMatch : isHovered)) {
+          z.ringMat.color.set(isHeldMatch || !isTutorial ? '#7ef9ff' : '#ffd35c')
+          z.ringMat.opacity = isHovered ? 0.9 : 0.52 + pulse * 0.35
+          const s = 1 + pulse * 0.08
+          z.ringMesh.scale.setScalar(s)
+        } else if (heldItem) {
+          z.ringMat.color.set('#ffd35c')
+          z.ringMat.opacity = 0.24
+          z.ringMesh.scale.setScalar(1)
+        } else {
+          z.ringMat.color.set('#ffd35c')
+          z.ringMat.opacity = isHovered ? 0.42 : 0.12
+          z.ringMesh.scale.setScalar(1)
+        }
+      }
     }
   }
 
-  private onHurt(pos: THREE.Vector3): void {
-    this.audio.play('hurt')
-    this.cam.addShake(0.8)
-    this.fx.burst(pos, '#ff4d6d', 30, 8)
-    this.hooks.hurt()
-    this.hooks.popup(`-1`, this.project(pos.clone().setY(pos.y + 1)), 'hurt')
+  // ─── HUD Snapshot & Helpers ────────────────────────────────────────────────
+
+  hudSnapshot(): HudSnapshot {
+    const room = ROOMS[this.run.roomIndex]
+    const nextRoom = ROOMS[this.run.roomIndex + 1] ?? null
+    const held = this.heldItemId ? this.items.find(i => i.def.id === this.heldItemId) : null
+    const heldMeta = held ? CATEGORIES[held.def.category] : null
+
+    let hoverHint: string | null = null
+    if (this.hoveredDoor && this.run.phase === 'room_complete' && nextRoom) {
+      hoverHint = `Click Mansion Door → Enter ${nextRoom.name}`
+    } else if (held && this.hoveredZoneId && this.builtRoom) {
+      const z = this.builtRoom.zoneById.get(this.hoveredZoneId)
+      if (z) hoverHint = `Click to place ${heldMeta!.label} on ${z.def.label}`
+    } else if (!held && this.hoveredItemId) {
+      const it = this.items.find(i => i.def.id === this.hoveredItemId)
+      if (it) {
+        const m = CATEGORIES[it.def.category]
+        const known = this.run.learnedRules.includes(it.def.category)
+        hoverHint = known
+          ? `${m.label} (Pip knows: ${m.ruleText}) — Click to pick up`
+          : `${m.label} (New for Pip!) — Click to pick up & teach`
+      }
+    }
+
+    // Step-by-step tutorial prompt exclusively in Room 1 (Cozy Study Nook)
+    let tutorialMessage: string | null = null
+    if (room.isTutorial && this.run.phase === 'playing') {
+      if (this.run.roomTidied === 0 && !held) {
+        tutorialMessage = 'Step 1: Click any scattered item on the floor (try the red Storybook!) to pick it up.'
+      } else if (held && this.run.learnedRules.length === 0) {
+        const m = CATEGORIES[held.def.category]
+        tutorialMessage = `Step 2: Click the glowing ${m.zoneLabel} to place the ${m.label} and teach Pip where it belongs!`
+      } else if (this.run.learnedRules.length === 1 && this.run.roomTidied < this.run.roomTotal) {
+        const firstRule = CATEGORIES[this.run.learnedRules[0]].ruleText
+        tutorialMessage = `Pip learned ${firstRule}! Watch Pip tidy matching items automatically while you teach the remaining items.`
+      } else {
+        tutorialMessage = 'Finish tidying this small study room to unlock the Mansion Door into the bigger Living Parlor!'
+      }
+    }
+
+    const robotHeadWorld = this.robot.root.position.clone().add(new THREE.Vector3(0, 1.82, 0))
+    const robotScreenPos = this.project(robotHeadWorld)
+
+    return {
+      run: this.run,
+      roomName: room.name,
+      roomSizeLabel: room.sizeLabel,
+      roomSubtitle: room.subtitle,
+      nextRoomName: nextRoom?.name ?? null,
+      heldLabel: heldMeta?.label ?? null,
+      heldCategory: held?.def.category ?? null,
+      hoverHint,
+      tutorialMessage,
+      robotAssistEnabled: this.robotAssistEnabled,
+      robotBubble: this.robot.bubbleText,
+      robotScreenPos,
+      doorUnlocked: this.run.phase === 'room_complete' || this.run.phase === 'won',
+    }
   }
 
-  private updateTutorial(pos: THREE.Vector3): void {
-    if (this.tutorial === 'move' && pos.distanceTo(this.tutorialStart) > 2.5) this.advanceTutorial(this.input.method === 'touch' ? 'jump' : 'look')
-  }
-
-  private advanceTutorial(next: Hint | null): void {
-    this.tutorial = next
-    this.tutorialLook = 0
-    this.hooks.hint(next)
-  }
-
-  private groundBelow(p: THREE.Vector3): number | null {
-    this.down.origin = { x: p.x, y: p.y, z: p.z }
-    const hit = this.physics.world.castRay(this.down, 30, true, undefined, undefined, this.player.collider)
-    return hit ? p.y - hit.timeOfImpact : null
+  /** Helper used by smoke tests to inspect remaining items in the active room. */
+  remainingItems(): Array<{ id: string; category: ItemCategory; zoneId: string }> {
+    if (!this.builtRoom) return []
+    const out: Array<{ id: string; category: ItemCategory; zoneId: string }> = []
+    for (const item of this.items) {
+      if (item.state === 'floor' || item.state === 'player_held') {
+        const z = this.builtRoom.zoneByCategory.get(item.def.category)
+        if (z) out.push({ id: item.def.id, category: item.def.category, zoneId: z.def.id })
+      }
+    }
+    return out
   }
 
   project(world: THREE.Vector3): { x: number; y: number } {
     const v = world.clone().project(this.cam.camera)
     const canvas = this.renderer.canvas
-    return { x: ((v.x + 1) / 2) * canvas.clientWidth, y: ((1 - v.y) / 2) * canvas.clientHeight }
+    return {
+      x: ((v.x + 1) / 2) * canvas.clientWidth,
+      y: ((1 - v.y) / 2) * canvas.clientHeight,
+    }
   }
 }

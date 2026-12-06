@@ -1,67 +1,105 @@
 import * as THREE from 'three'
-import { RAPIER, type Physics } from '../engine/physics'
 import { CONFIG } from './config'
 
-const C = CONFIG.camera
-
 /**
- * Orbit follow camera. Yaw/pitch come from mouse, right stick or touch drag; the boom shortens
- * when level geometry is between the player and the camera so the player never disappears.
+ * Smooth isometric/orbit camera tailored for cozy 3D room tidying.
+ * Supports pointer drag rotation, scroll zoom, keyboard orbit, and live Tweak FOV/distance.
  */
-export class FollowCamera {
-  readonly camera = new THREE.PerspectiveCamera(C.fov, 1, 0.1, 500)
-  yaw = 0
-  pitch = 0.42
-  private distance: number = C.distance
-  private readonly focus = new THREE.Vector3()
+export class RoomCamera {
+  readonly camera: THREE.PerspectiveCamera
+  readonly target = new THREE.Vector3(0, 0.8, 0)
+  private readonly desiredTarget = new THREE.Vector3(0, 0.8, 0)
+  yaw = 0.48
+  pitch = 0.64
+  distance = 9.2
+  private desiredYaw = 0.48
+  private desiredPitch = 0.64
+  private desiredDistance = 9.2
+  private minDistance = 5.5
+  private maxDistance = 22.0
   private shake = 0
 
-  constructor(private readonly physics: Physics, private readonly exclude: RAPIER.Collider) {}
+  constructor() {
+    const aspect = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerWidth / window.innerHeight : 16 / 9
+    this.camera = new THREE.PerspectiveCamera(CONFIG.camera.fov, aspect, 0.15, 140)
+  }
+
+  frameRoom(
+    center: readonly [number, number, number],
+    distance: number,
+    yaw: number,
+    pitch: number,
+    instant = false,
+  ): void {
+    this.desiredTarget.set(center[0], center[1], center[2])
+    this.desiredDistance = distance
+    this.desiredYaw = yaw
+    this.desiredPitch = pitch
+    this.minDistance = Math.max(4.5, distance * 0.55)
+    this.maxDistance = distance * 1.65
+    if (instant) {
+      this.target.copy(this.desiredTarget)
+      this.distance = this.desiredDistance
+      this.yaw = this.desiredYaw
+      this.pitch = this.desiredPitch
+      this.applyTransform(0)
+    }
+  }
+
+  orbit(deltaYaw: number, deltaPitch: number): void {
+    this.desiredYaw += deltaYaw
+    this.desiredPitch = Math.max(0.28, Math.min(1.18, this.desiredPitch + deltaPitch))
+  }
+
+  zoom(delta: number): void {
+    this.desiredDistance = Math.max(this.minDistance, Math.min(this.maxDistance, this.desiredDistance + delta))
+  }
 
   addShake(amount: number): void {
-    this.shake = Math.min(1, this.shake + amount)
+    this.shake = Math.min(0.4, this.shake + amount)
   }
 
-  /** Snap without smoothing (spawn, respawn). */
-  reset(target: THREE.Vector3, yaw = this.yaw): void {
-    this.yaw = yaw
-    this.focus.copy(target)
-    this.distance = C.distance
-    this.update(target, { x: 0, y: 0 }, 1, true)
-  }
-
-  update(target: THREE.Vector3, look: { x: number; y: number }, frameSeconds: number, snap = false, reducedMotion = false): void {
-    if (this.camera.fov !== C.fov) {
-      this.camera.fov = C.fov
+  updateAttract(time: number): void {
+    if (this.camera.fov !== CONFIG.camera.fov) {
+      this.camera.fov = CONFIG.camera.fov
       this.camera.updateProjectionMatrix()
     }
-    this.yaw -= look.x
-    this.pitch = THREE.MathUtils.clamp(this.pitch + look.y, C.minPitch, C.maxPitch)
+    const dist = this.desiredDistance * CONFIG.camera.distanceScale * 1.04
+    const yaw = this.desiredYaw + Math.sin(time * 0.22) * 0.36
+    const pitch = this.desiredPitch - 0.04 + Math.sin(time * 0.17) * 0.04
+    const horiz = Math.cos(pitch) * dist
+    this.camera.position.set(
+      this.desiredTarget.x + Math.sin(yaw) * horiz,
+      this.desiredTarget.y + Math.sin(pitch) * dist,
+      this.desiredTarget.z + Math.cos(yaw) * horiz,
+    )
+    this.camera.lookAt(this.desiredTarget.x - 0.4, this.desiredTarget.y, this.desiredTarget.z)
+  }
 
-    const aim = target.clone().add(new THREE.Vector3(0, C.height * 0.45, 0))
-    if (snap) this.focus.copy(aim)
-    else {
-      // Follow horizontally a bit tighter than vertically so jumps don't bounce the whole view.
-      const k = 1 - Math.exp(-C.follow * frameSeconds)
-      const kv = 1 - Math.exp(-C.follow * 0.55 * frameSeconds)
-      this.focus.x += (aim.x - this.focus.x) * k
-      this.focus.z += (aim.z - this.focus.z) * k
-      this.focus.y += (aim.y - this.focus.y) * kv
+  update(dt: number, reducedMotion = false): void {
+    if (this.camera.fov !== CONFIG.camera.fov) {
+      this.camera.fov = CONFIG.camera.fov
+      this.camera.updateProjectionMatrix()
     }
+    const alpha = 1 - Math.exp(-CONFIG.camera.follow * dt)
+    this.target.lerp(this.desiredTarget, alpha)
+    this.yaw += (this.desiredYaw - this.yaw) * alpha
+    this.pitch += (this.desiredPitch - this.pitch) * alpha
+    this.distance += (this.desiredDistance - this.distance) * alpha
+    this.shake = Math.max(0, this.shake - dt * 2.2)
+    this.applyTransform(reducedMotion ? 0 : this.shake)
+  }
 
-    const dir = new THREE.Vector3(Math.sin(this.yaw) * Math.cos(this.pitch), Math.sin(this.pitch), Math.cos(this.yaw) * Math.cos(this.pitch))
-    let wanted: number = C.distance
-    const hit = this.physics.world.castRay(new RAPIER.Ray(this.focus, dir), C.distance, true, undefined, undefined, this.exclude)
-    if (hit) wanted = Math.max(1.2, hit.timeOfImpact - 0.35)
-    // Pull in instantly when blocked, ease back out when clear.
-    this.distance = wanted < this.distance || snap ? wanted : THREE.MathUtils.damp(this.distance, wanted, 4, frameSeconds)
-
-    this.camera.position.copy(this.focus).addScaledVector(dir, this.distance)
-    this.camera.lookAt(this.focus)
-    if (this.shake > 0 && !reducedMotion) {
-      const s = this.shake * this.shake * 0.35
-      this.camera.position.add(new THREE.Vector3((Math.random() - 0.5) * s, (Math.random() - 0.5) * s, (Math.random() - 0.5) * s))
-    }
-    this.shake = Math.max(0, this.shake - frameSeconds * 2.5)
+  private applyTransform(shakeMag: number): void {
+    const dist = this.distance * CONFIG.camera.distanceScale
+    const horiz = Math.cos(this.pitch) * dist
+    const sx = shakeMag > 0.001 ? (Math.random() - 0.5) * shakeMag * 0.35 : 0
+    const sy = shakeMag > 0.001 ? (Math.random() - 0.5) * shakeMag * 0.35 : 0
+    this.camera.position.set(
+      this.target.x + Math.sin(this.yaw) * horiz + sx,
+      this.target.y + Math.sin(this.pitch) * dist + sy,
+      this.target.z + Math.cos(this.yaw) * horiz,
+    )
+    this.camera.lookAt(this.target)
   }
 }

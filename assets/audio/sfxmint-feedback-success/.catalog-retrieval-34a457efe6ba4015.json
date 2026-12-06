@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "archiveSha256": "630976d528fb11b5515d1752c728eb567435effa22d87a875139c85952571d71",
+  "archiveSizeBytes": 3790327,
+  "members": [
+    {
+      "member": "feedback-success-01.wav",
+      "sha256": "fdbd1dd500b16c5f90294c72d427f28b468e1f48b0bbb70c2151b68538f83c63",
+      "sizeBytes": 176478
+    }
+  ],
+  "dependencyCoverage": "glb-gltf-obj-mtl-textureatlas-bmfont-tiled",
+  "limitations": [],
+  "catalogSources": [
+    {
+      "snapshotId": "catalog-20260924-japan-characters-scene-removal-v1",
+      "catalogPath": "sfx/cross-category/sfxmint-feedback-success/assets.zip"
+    }
+  ],
+  "catalogMetadata": [
+    {
+      "snapshotId": "catalog-20260924-japan-characters-scene-removal-v1",
+      "catalogPath": "sfx/cross-category/sfxmint-feedback-success/assets.zip",
+      "metadataPath": "sfx/cross-category/sfxmint-feedback-success/metadata.json",
+      "metadataSha256": "729ed36ac29c0a861ce14d5bca987938df6bb2a1426bb3aad1e001d1303b09e6",
+      "archiveSha256": "630976d528fb11b5515d1752c728eb567435effa22d87a875139c85952571d71",
+      "source": {
+        "packId": "sfxmint:feedback-success",
+        "name": "Success Chime sound effects",
+        "url": "https://sfxmint.com/sounds/feedback-success",
+        "metadataPath": "sfx/cross-category/sfxmint-feedback-success/metadata.json",
+        "metadataSha256": "sha256:729ed36ac29c0a861ce14d5bca987938df6bb2a1426bb3aad1e001d1303b09e6"
+      },
+      "license": {
+        "id": "CC0-1.0",
+        "url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "attributionRequired": false,
+        "copyrightNoticeRequired": false,
+        "licenseNoticeRequired": false,
+        "modificationNoticeRequired": false,
+        "commercialUseAllowed": true,
+        "editableProjectDistributionAllowed": true,
+        "reusableTemplateDistributionAllowed": true
+      }
+    }
+  ]
+}

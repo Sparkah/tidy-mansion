@@ -2,3 +2,18 @@ node_modules/
 dist/
 shots/
 /.manus-webdev/preview-identity.json
+# Assets restored from assets.lock.json
+/assets/audio/sfxmint-feedback-success/feedback-success-01.wav
+/assets/audio/sfxmint-ui-chime/ui-chime-01.wav
+/assets/models/helper_robot_animated.glb
+/assets/models/prop_book.glb
+/assets/models/prop_cushion.glb
+/assets/models/prop_laundry.glb
+/assets/models/prop_mug.glb
+/assets/models/prop_paper.glb
+/assets/models/prop_plant.glb
+/assets/models/prop_shoe.glb
+/assets/models/prop_teapot.glb
+/assets/share/favicon.png
+# Assets restored from assets.lock.json
+/assets/share/og.png

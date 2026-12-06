@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "archiveSha256": "e836d260f4816a0ef6dba0453688416d64e679c8a2f31748a01d4f2c2886e32e",
+  "archiveSizeBytes": 2963305,
+  "members": [
+    {
+      "member": "ui-chime-01.wav",
+      "sha256": "ca0dc87eb5918a1f70f099e7f214eb64416aa34335221e2b44f35b93779bef08",
+      "sizeBytes": 176478
+    }
+  ],
+  "dependencyCoverage": "glb-gltf-obj-mtl-textureatlas-bmfont-tiled",
+  "limitations": [],
+  "catalogSources": [
+    {
+      "snapshotId": "catalog-20260924-japan-characters-scene-removal-v1",
+      "catalogPath": "sfx/alerts/sfxmint-ui-chime/assets.zip"
+    }
+  ],
+  "catalogMetadata": [
+    {
+      "snapshotId": "catalog-20260924-japan-characters-scene-removal-v1",
+      "catalogPath": "sfx/alerts/sfxmint-ui-chime/assets.zip",
+      "metadataPath": "sfx/alerts/sfxmint-ui-chime/metadata.json",
+      "metadataSha256": "f688b021781faf3cc7c10fb8d12dba310006ba5af9130e91ad6fe67dc5db20bc",
+      "archiveSha256": "e836d260f4816a0ef6dba0453688416d64e679c8a2f31748a01d4f2c2886e32e",
+      "source": {
+        "packId": "sfxmint:ui-chime",
+        "name": "Notification Chime sound effects",
+        "url": "https://sfxmint.com/sounds/ui-chime",
+        "metadataPath": "sfx/alerts/sfxmint-ui-chime/metadata.json",
+        "metadataSha256": "sha256:f688b021781faf3cc7c10fb8d12dba310006ba5af9130e91ad6fe67dc5db20bc"
+      },
+      "license": {
+        "id": "CC0-1.0",
+        "attributionRequired": false,
+        "copyrightNoticeRequired": false,
+        "licenseNoticeRequired": false,
+        "modificationNoticeRequired": false,
+        "commercialUseAllowed": true,
+        "editableProjectDistributionAllowed": true,
+        "reusableTemplateDistributionAllowed": true
+      }
+    }
+  ]
+}

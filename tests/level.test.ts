@@ -1,28 +1,49 @@
 import { describe, expect, it } from 'vitest'
-import { CONFIG } from '../src/game/config'
-import { ISLANDS, planStones, rng } from '../src/game/world'
+import { ALL_CATEGORIES, CATEGORIES, ROOMS } from '../src/game/rooms'
 
-// Jump reach from config: apex height and flat walking distance.
-const apex = CONFIG.player.jumpSpeed ** 2 / (2 * -CONFIG.player.gravity)
-const airtime = (2 * CONFIG.player.jumpSpeed) / -CONFIG.player.gravity
-const reach = CONFIG.player.walkSpeed * airtime
+describe('Tidy Mansion rooms', () => {
+  it('progresses strictly from a small tutorial room into bigger mansion rooms', () => {
+    expect(ROOMS.length).toBe(3)
+    expect(ROOMS[0].isTutorial).toBe(true)
+    expect(ROOMS[1].isTutorial).toBe(false)
+    expect(ROOMS[2].isTutorial).toBe(false)
 
-describe('level', () => {
-  it('generates stepping stones that are always jumpable', () => {
-    for (let a = 0; a < ISLANDS.length; a += 1) {
-      for (let b = 0; b < ISLANDS.length; b += 1) {
-        if (a === b) continue
-        const stones = planStones(ISLANDS[a], ISLANDS[b])
-        const hops = [ISLANDS[a].top, ...stones.map(s => s.top), ISLANDS[b].top]
-        for (let i = 1; i < hops.length; i += 1) expect(hops[i] - hops[i - 1]).toBeLessThan(apex * 0.75)
-      }
+    for (let i = 1; i < ROOMS.length; i += 1) {
+      const prev = ROOMS[i - 1]
+      const cur = ROOMS[i]
+      expect(cur.width * cur.depth).toBeGreaterThan(prev.width * prev.depth)
+      expect(cur.items.length).toBeGreaterThan(prev.items.length)
+      expect(cur.zones.length).toBeGreaterThan(prev.zones.length)
     }
-    expect(reach).toBeGreaterThan(2.3 + 1)
   })
 
-  it('rng is deterministic', () => {
-    const a = rng(7)
-    const b = rng(7)
-    for (let i = 0; i < 5; i += 1) expect(a()).toBe(b())
+  it('gives every clutter item a matching furniture drop zone with sufficient slots', () => {
+    for (const room of ROOMS) {
+      const zoneByCat = new Map(room.zones.map(z => [z.category, z]))
+      const counts = new Map<string, number>()
+
+      for (const item of room.items) {
+        const zone = zoneByCat.get(item.category)
+        expect(zone, `Missing zone for ${item.category} in ${room.id}`).toBeDefined()
+        counts.set(item.category, (counts.get(item.category) ?? 0) + 1)
+
+        // Clutter must lie inside the room floor bounds
+        expect(Math.abs(item.pos[0])).toBeLessThan(room.width / 2 - 0.35)
+        expect(Math.abs(item.pos[2])).toBeLessThan(room.depth / 2 - 0.35)
+      }
+
+      for (const [cat, count] of counts.entries()) {
+        const zone = zoneByCat.get(cat as keyof typeof CATEGORIES)!
+        expect(zone.slots.length, `Not enough slots for ${cat} in ${room.id}`).toBeGreaterThanOrEqual(count)
+      }
+    }
+  })
+
+  it('covers all 8 household categories across the mansion progression', () => {
+    const seen = new Set(ROOMS.flatMap(r => r.items.map(i => i.category)))
+    for (const cat of ALL_CATEGORIES) {
+      expect(seen.has(cat), `Category ${cat} never appears in any room`).toBe(true)
+      expect(CATEGORIES[cat].modelKey).toMatch(/^prop_/)
+    }
   })
 })

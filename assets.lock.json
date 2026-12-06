@@ -1,6 +1,115 @@
 {
   "version": 2,
-  "groups": {},
+  "groups": {
+    "branding": {
+      "name": "Branding & Share Art",
+      "order": 40
+    },
+    "feedback-sfx": {
+      "name": "Feedback & UI Chimes",
+      "order": 30
+    },
+    "helper-robot": {
+      "name": "Helper Robot (Pip)",
+      "order": 10
+    },
+    "household-props": {
+      "name": "Household Props",
+      "order": 20
+    }
+  },
   "bundles": {},
-  "assets": {}
+  "assets": {
+    "assets/audio/sfxmint-feedback-success/feedback-success-01.wav": {
+      "path": "/manus-storage/public/game/sha256/fdbd1dd500b16c5f90294c72d427f28b468e1f48b0bbb70c2151b68538f83c63.wav",
+      "sha256": "sha256:fdbd1dd500b16c5f90294c72d427f28b468e1f48b0bbb70c2151b68538f83c63",
+      "size": 176478,
+      "assetType": "audio",
+      "groupId": "feedback-sfx"
+    },
+    "assets/audio/sfxmint-ui-chime/ui-chime-01.wav": {
+      "path": "/manus-storage/public/game/sha256/ca0dc87eb5918a1f70f099e7f214eb64416aa34335221e2b44f35b93779bef08.wav",
+      "sha256": "sha256:ca0dc87eb5918a1f70f099e7f214eb64416aa34335221e2b44f35b93779bef08",
+      "size": 176478,
+      "assetType": "audio",
+      "groupId": "feedback-sfx"
+    },
+    "assets/models/helper_robot_animated.glb": {
+      "path": "/manus-storage/public/game/sha256/508065ffe63aa9e53b4b9c41a8c962a8ae1700905e4462fd34f5c75d61338185.glb",
+      "sha256": "sha256:508065ffe63aa9e53b4b9c41a8c962a8ae1700905e4462fd34f5c75d61338185",
+      "size": 1431660,
+      "assetType": "model",
+      "groupId": "helper-robot"
+    },
+    "assets/models/prop_book.glb": {
+      "path": "/manus-storage/public/game/sha256/94c689854bf1f347ad29f64b7bfc9202a7404f38caea7a62cafb4885be9979c2.glb",
+      "sha256": "sha256:94c689854bf1f347ad29f64b7bfc9202a7404f38caea7a62cafb4885be9979c2",
+      "size": 920324,
+      "assetType": "model",
+      "groupId": "household-props"
+    },
+    "assets/models/prop_cushion.glb": {
+      "path": "/manus-storage/public/game/sha256/eda3e6284966420b51158758afdea389c0e96045a823a7ed2f85da130c3695c7.glb",
+      "sha256": "sha256:eda3e6284966420b51158758afdea389c0e96045a823a7ed2f85da130c3695c7",
+      "size": 692284,
+      "assetType": "model",
+      "groupId": "household-props"
+    },
+    "assets/models/prop_laundry.glb": {
+      "path": "/manus-storage/public/game/sha256/90ff70b4be6f5b934abd1540ee3bb94a365697feb76de11e06813c72f5cd3d35.glb",
+      "sha256": "sha256:90ff70b4be6f5b934abd1540ee3bb94a365697feb76de11e06813c72f5cd3d35",
+      "size": 513348,
+      "assetType": "model",
+      "groupId": "household-props"
+    },
+    "assets/models/prop_mug.glb": {
+      "path": "/manus-storage/public/game/sha256/af8a2b6ae92d19fa9da383cac01b8ec72c425e4df91273344e29938d23165f3b.glb",
+      "sha256": "sha256:af8a2b6ae92d19fa9da383cac01b8ec72c425e4df91273344e29938d23165f3b",
+      "size": 608852,
+      "assetType": "model",
+      "groupId": "household-props"
+    },
+    "assets/models/prop_paper.glb": {
+      "path": "/manus-storage/public/game/sha256/adc0acfabd18112715048b12b6fb11042d80c96f599556fc725464455906960a.glb",
+      "sha256": "sha256:adc0acfabd18112715048b12b6fb11042d80c96f599556fc725464455906960a",
+      "size": 717448,
+      "assetType": "model",
+      "groupId": "household-props"
+    },
+    "assets/models/prop_plant.glb": {
+      "path": "/manus-storage/public/game/sha256/898477cd4fa4d9bc0b2e9504941bddc10880a6253204239aa474298d89888b33.glb",
+      "sha256": "sha256:898477cd4fa4d9bc0b2e9504941bddc10880a6253204239aa474298d89888b33",
+      "size": 659536,
+      "assetType": "model",
+      "groupId": "household-props"
+    },
+    "assets/models/prop_shoe.glb": {
+      "path": "/manus-storage/public/game/sha256/19977981d4d4fbfc84b2bab7b9124408ff565c4930216a1aa92ff4faa8f6b64f.glb",
+      "sha256": "sha256:19977981d4d4fbfc84b2bab7b9124408ff565c4930216a1aa92ff4faa8f6b64f",
+      "size": 710308,
+      "assetType": "model",
+      "groupId": "household-props"
+    },
+    "assets/models/prop_teapot.glb": {
+      "path": "/manus-storage/public/game/sha256/e40acb12fb23cf8fc15cce7eada30de6d516e7c13049e24bd431029ffe601e69.glb",
+      "sha256": "sha256:e40acb12fb23cf8fc15cce7eada30de6d516e7c13049e24bd431029ffe601e69",
+      "size": 616704,
+      "assetType": "model",
+      "groupId": "household-props"
+    },
+    "assets/share/favicon.png": {
+      "path": "/manus-storage/public/game/sha256/c7dfbb053c572aabe75a3ee298f77391ec0c2230ebe15e626178a6d864cf5c38.png",
+      "sha256": "sha256:c7dfbb053c572aabe75a3ee298f77391ec0c2230ebe15e626178a6d864cf5c38",
+      "size": 455152,
+      "assetType": "image",
+      "groupId": "branding"
+    },
+    "assets/share/og.png": {
+      "path": "/manus-storage/public/game/sha256/3bdda4cda2f744fba03a379f0974f638e0d147243be4f29382ba0db3c2b08616.png",
+      "sha256": "sha256:3bdda4cda2f744fba03a379f0974f638e0d147243be4f29382ba0db3c2b08616",
+      "size": 1148485,
+      "assetType": "image",
+      "groupId": "branding"
+    }
+  }
 }
