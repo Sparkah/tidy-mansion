@@ -33,11 +33,11 @@ async function boot(): Promise<void> {
     }
   }
 
-  const startRun = () => {
+  const startSoloRun = () => {
     if (!game) return
     audio.unlock()
     audio.startMusic()
-    game.start()
+    game.startSolo()
     ui.show('hud')
     loop?.resetAccumulator()
   }
@@ -56,21 +56,31 @@ async function boot(): Promise<void> {
   }
 
   const ui = new Ui(i18n, save, audio, input, {
-    play: () => startRun(),
-    restart: () => startRun(),
+    playSolo: () => startSoloRun(),
+    restart: () => startSoloRun(),
     resume,
     quit: () => {
       game?.toTitle()
+      audio.stopMusic()
       ui.show('title')
     },
     retryBoot: () => {
       void loadAndInitialize()
     },
-    toggleRobotAssist: () => {
-      game?.toggleRobotAssist()
+    selectTool: tool => {
+      game?.selectTool(tool)
+    },
+    triggerSense: () => {
+      game?.triggerSense()
     },
     nextRoom: () => {
       void game?.continueToNextRoom()
+    },
+    toggleHandCam: () => {
+      void game?.toggleHandControls()
+    },
+    setHandMode: mode => {
+      game?.setHandMode(mode)
     },
     settings: patch => {
       const qualityChanged = patch.quality !== undefined && patch.quality !== save.data.quality
@@ -90,9 +100,9 @@ async function boot(): Promise<void> {
         import('./engine/renderer'),
         document.fonts.ready,
       ])
-      ui.setBootProgress(0.32, 'Loading Pip & Cozy Study models...')
+      ui.setBootProgress(0.28, 'Loading Study models & Mirelo audio...')
       await pool.loadStage(0, frac => {
-        ui.setBootProgress(0.32 + frac * 0.65, 'Loading Pip & Cozy Study models...')
+        ui.setBootProgress(0.28 + frac * 0.69, 'Loading Study models & Mirelo audio...')
       })
 
       if (firstRun) {
@@ -104,16 +114,20 @@ async function boot(): Promise<void> {
       game = new Game(renderer, input, audio, pool, {
         popup: (text, at, kind) => ui.popup(text, at, kind),
         banner: text => ui.banner(text),
-        roomCleared: (run, curName, nextName) => {
+        roomCleared: (summary, curName, nextName) => {
           window.setTimeout(() => {
-            if (game?.run.phase === 'room_complete') ui.showRoomCleared(run, curName, nextName)
-          }, 900)
+            if (game?.rules.isRoomClean && game.rules.hasNextRoom) {
+              input.unlockPointer()
+              ui.showRoomCleared(summary, curName, nextName)
+            }
+          }, 950)
         },
         tutorialDone: () => save.update({ tutorialDone: true }),
-        end: run => {
-          window.setTimeout(() => ui.showResults(run), 1200)
+        end: (summary, rules) => {
+          window.setTimeout(() => ui.showResults(summary, rules), 1100)
         },
       })
+      game.attachHandPreview(ui.handPreviewCanvas)
       applySettings(save.data)
 
       if (import.meta.env.DEV) {
@@ -149,8 +163,7 @@ async function boot(): Promise<void> {
       ui.setBootProgress(1, 'Ready!')
       window.setTimeout(() => ui.show('title'), 220)
 
-      // Read-only / smoke test hook
-      ;(window as unknown as { __game: unknown }).__game = { game: g, ui, input, save, pool }
+      ;(window as unknown as { __game: unknown }).__game = { game: g, ui, input, save, pool, audio }
     } catch (err) {
       console.error(err)
       ui.showBootError('Could not load mansion assets. Click Retry to try again.')

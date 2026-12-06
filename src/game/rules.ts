@@ -1,215 +1,347 @@
 import { CONFIG } from './config'
-import { ALL_CATEGORIES, CATEGORIES, ROOMS, type ItemCategory } from './rooms'
+import { CATEGORY_META, getRoomTaskTotal, ROOMS, type ItemCategory, type ZoneId } from './rooms'
 
-export type Phase = 'playing' | 'room_complete' | 'won'
-
-export type TeachingRecord = {
-  timestampSec: number
-  roomId: string
-  roomName: string
-  itemId: string
-  category: ItemCategory
-  objectLabel: string
-  zoneLabel: string
-  actor: 'player' | 'robot'
-  taughtNewRule: boolean
+export type TaskCounts = {
+  stainsDone: number
+  stainsTotal: number
+  dustDone: number
+  dustTotal: number
+  trashDone: number
+  trashTotal: number
+  fixesDone: number
+  fixesTotal: number
+  propsDone: number
+  propsTotal: number
+  poppablesDone: number
+  poppablesTotal: number
 }
 
-export type RunState = {
-  phase: Phase
-  roomIndex: number
-  totalRooms: number
-  roomTidied: number
-  roomTotal: number
-  totalTidied: number
-  grandTotalItems: number
+export type ScoreSummary = {
   score: number
-  combo: number
-  comboTimer: number
-  elapsed: number
-  roomElapsed: number
-  learnedRules: ItemCategory[]
-  playerPlacements: number
-  robotPlacements: number
-  mistakes: number
-  speedBonus: number
-  mansionBonus: number
-  trainingLog: TeachingRecord[]
-  /** True when a non-default GAMEPLAY Tweak value was active at any point in this run. */
-  unranked: boolean
+  stars: number
+  roomsCleared: number
+  categoriesOrganized: number
+  stainsCleaned: number
+  dustVacuumed: number
+  trashBagged: number
+  fixesCompleted: number
+  bubblesPopped: number
+  poppablesFinished: number
+  itemsTidied: number
+  elapsedSeconds: number
 }
 
-export const TOTAL_MANSION_ITEMS = ROOMS.reduce((sum, r) => sum + r.items.length, 0)
-
-export function createRun(roomIndex = 0): RunState {
-  const room = ROOMS[Math.max(0, Math.min(ROOMS.length - 1, roomIndex))]
-  return {
-    phase: 'playing',
-    roomIndex: room.index,
-    totalRooms: ROOMS.length,
-    roomTidied: 0,
-    roomTotal: room.items.length,
-    totalTidied: 0,
-    grandTotalItems: TOTAL_MANSION_ITEMS,
-    score: 0,
-    combo: 0,
-    comboTimer: 0,
-    elapsed: 0,
-    roomElapsed: 0,
-    learnedRules: [],
-    playerPlacements: 0,
-    robotPlacements: 0,
-    mistakes: 0,
-    speedBonus: 0,
-    mansionBonus: 0,
-    trainingLog: [],
-    unranked: false,
-  }
-}
-
-export type PlaceOutcome = {
-  state: RunState
+export type ActionReward = {
   points: number
-  taughtNewRule: boolean
-  roomCleared: boolean
-  mansionWon: boolean
+  combo: number
+  roomComplete: boolean
 }
 
-/**
- * Record a valid object placement into its matching furniture zone.
- * If performed by the player on an unlearned category, the robot learns that rule permanently!
- */
-export function recordPlacement(
-  state: RunState,
-  itemId: string,
-  category: ItemCategory,
-  actor: 'player' | 'robot',
-): PlaceOutcome {
-  if (state.phase !== 'playing') {
-    return { state, points: 0, taughtNewRule: false, roomCleared: false, mansionWon: false }
-  }
-  const room = ROOMS[state.roomIndex]
-  const meta = CATEGORIES[category]
-  const alreadyKnown = state.learnedRules.includes(category)
-  const taughtNewRule = actor === 'player' && !alreadyKnown
-
-  const combo = Math.min(CONFIG.score.comboMax, state.comboTimer > 0 ? state.combo + 1 : 1)
-  const basePoints = actor === 'robot' ? CONFIG.score.robotAssist : CONFIG.score.placeItem
-  const points = basePoints * combo + (taughtNewRule ? CONFIG.score.teachBonus : 0)
-
-  const roomTidied = Math.min(state.roomTotal, state.roomTidied + 1)
-  const totalTidied = state.totalTidied + 1
-  const learnedRules = taughtNewRule ? [...state.learnedRules, category] : state.learnedRules
-
-  const record: TeachingRecord = {
-    timestampSec: Number(state.elapsed.toFixed(2)),
-    roomId: room.id,
-    roomName: room.name,
-    itemId,
-    category,
-    objectLabel: meta.label,
-    zoneLabel: meta.zoneLabel,
-    actor,
-    taughtNewRule,
-  }
-
-  let phase: Phase = 'playing'
-  let speedBonus = state.speedBonus
-  let mansionBonus = state.mansionBonus
-  let score = state.score + points
-  const roomCleared = roomTidied >= state.roomTotal
-  let mansionWon = false
-
-  if (roomCleared) {
-    const roomParLeft = Math.max(0, Math.ceil(CONFIG.run.parSeconds / ROOMS.length - state.roomElapsed))
-    const bonus = roomParLeft * CONFIG.score.speedBonusPerSec
-    speedBonus += bonus
-    score += bonus
-    if (state.roomIndex >= ROOMS.length - 1) {
-      phase = 'won'
-      mansionWon = true
-      mansionBonus = CONFIG.run.mansionBonus
-      score += mansionBonus
-    } else {
-      phase = 'room_complete'
-    }
-  }
-
-  return {
-    points,
-    taughtNewRule,
-    roomCleared,
-    mansionWon,
-    state: {
-      ...state,
-      phase,
-      roomTidied,
-      totalTidied,
-      score,
-      combo,
-      comboTimer: CONFIG.score.comboWindow,
-      learnedRules,
-      playerPlacements: state.playerPlacements + (actor === 'player' ? 1 : 0),
-      robotPlacements: state.robotPlacements + (actor === 'robot' ? 1 : 0),
-      speedBonus,
-      mansionBonus,
-      trainingLog: [...state.trainingLog, record],
-    },
-  }
-}
-
-/** Record an incorrect drop-zone attempt so the robot and UI can gently guide the player. */
-export function recordMistake(state: RunState): RunState {
-  if (state.phase !== 'playing') return state
-  return { ...state, mistakes: state.mistakes + 1, combo: 0, comboTimer: 0 }
-}
-
-/** Advance into the next, bigger mansion room while carrying over Pip's learned rules and score! */
-export function advanceToNextRoom(state: RunState): RunState {
-  if (state.roomIndex >= ROOMS.length - 1) return state
-  const nextIndex = state.roomIndex + 1
-  const nextRoom = ROOMS[nextIndex]
-  return {
-    ...state,
-    phase: 'playing',
-    roomIndex: nextIndex,
-    roomTidied: 0,
-    roomTotal: nextRoom.items.length,
-    roomElapsed: 0,
-    combo: 0,
-    comboTimer: 0,
-  }
-}
-
-export function tick(state: RunState, dt: number): RunState {
-  if (state.phase !== 'playing') return state
-  const comboTimer = Math.max(0, state.comboTimer - dt)
-  return {
-    ...state,
-    elapsed: state.elapsed + dt,
-    roomElapsed: state.roomElapsed + dt,
-    comboTimer,
-    combo: comboTimer > 0 ? state.combo : 0,
-  }
-}
-
-export function tidyPercent(state: RunState): number {
-  if (state.roomTotal <= 0) return 100
-  return Math.round((state.roomTidied / state.roomTotal) * 100)
-}
-
-export function stars(state: RunState): 0 | 1 | 2 | 3 {
-  if (state.phase !== 'won') return 0
-  if (state.learnedRules.length >= ALL_CATEGORIES.length && state.mistakes <= 2 && state.elapsed <= CONFIG.run.parSeconds) {
-    return 3
-  }
-  if (state.learnedRules.length >= ALL_CATEGORIES.length - 1 && state.mistakes <= 6) {
-    return 2
-  }
-  return 1
+export type PlacementResult = {
+  ok: boolean
+  firstTimeCategory: boolean
+  points: number
+  combo: number
+  expectedZone: ZoneId
+  expectedZoneLabel: string
+  itemLabel: string
+  roomComplete: boolean
 }
 
 export function formatClock(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds))
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+
+/**
+ * Pure, testable game rules for Tidy Mansion 2.0:
+ * Tracks all 6 tactile cleaning & tidying categories per room (wash, hoover, trash, fixes, props, poppables),
+ * combo multipliers, and star/score progression from small tutorial room to Grand Hall.
+ */
+export class MansionRules {
+  roomIndex = 0
+  score = 0
+  combo = 0
+  comboTimer = 0
+  elapsedSeconds = 0
+  roomElapsedSeconds = 0
+
+  stainsCleanedTotal = 0
+  dustVacuumedTotal = 0
+  trashBaggedTotal = 0
+  fixesCompletedTotal = 0
+  bubblesPoppedTotal = 0
+  poppablesFinishedTotal = 0
+  itemsTidiedTotal = 0
+  roomsCleared = 0
+  mansionCompleted = false
+  unranked = false
+
+  counts: TaskCounts = {
+    stainsDone: 0,
+    stainsTotal: 0,
+    dustDone: 0,
+    dustTotal: 0,
+    trashDone: 0,
+    trashTotal: 0,
+    fixesDone: 0,
+    fixesTotal: 0,
+    propsDone: 0,
+    propsTotal: 0,
+    poppablesDone: 0,
+    poppablesTotal: 0,
+  }
+
+  private organizedCategories = new Set<ItemCategory>()
+
+  constructor() {
+    this.resetRun()
+  }
+
+  resetRun(): void {
+    this.roomIndex = 0
+    this.score = 0
+    this.combo = 0
+    this.comboTimer = 0
+    this.elapsedSeconds = 0
+    this.roomElapsedSeconds = 0
+    this.stainsCleanedTotal = 0
+    this.dustVacuumedTotal = 0
+    this.trashBaggedTotal = 0
+    this.fixesCompletedTotal = 0
+    this.bubblesPoppedTotal = 0
+    this.poppablesFinishedTotal = 0
+    this.itemsTidiedTotal = 0
+    this.roomsCleared = 0
+    this.mansionCompleted = false
+    this.unranked = false
+    this.organizedCategories.clear()
+    this.startRoom(0)
+  }
+
+  startRoom(index: number): void {
+    const safe = Math.max(0, Math.min(ROOMS.length - 1, index))
+    this.roomIndex = safe
+    this.roomElapsedSeconds = 0
+    const room = ROOMS[safe]
+    this.counts = {
+      stainsDone: 0,
+      stainsTotal: room.stains.length,
+      dustDone: 0,
+      dustTotal: room.dusts.length,
+      trashDone: 0,
+      trashTotal: room.trash.length,
+      fixesDone: 0,
+      fixesTotal: room.fixes.length,
+      propsDone: 0,
+      propsTotal: room.clutter.length,
+      poppablesDone: 0,
+      poppablesTotal: room.poppables.length,
+    }
+  }
+
+  get currentRoom() {
+    return ROOMS[this.roomIndex]
+  }
+
+  get roomDoneCount(): number {
+    return (
+      this.counts.stainsDone +
+      this.counts.dustDone +
+      this.counts.trashDone +
+      this.counts.fixesDone +
+      this.counts.propsDone +
+      this.counts.poppablesDone
+    )
+  }
+
+  get roomTotalCount(): number {
+    return getRoomTaskTotal(this.currentRoom)
+  }
+
+  get roomProgress(): number {
+    const total = this.roomTotalCount
+    return total > 0 ? Math.min(1, this.roomDoneCount / total) : 1
+  }
+
+  get roomPercent(): number {
+    return Math.round(this.roomProgress * 100)
+  }
+
+  get isRoomClean(): boolean {
+    return this.roomTotalCount > 0 && this.roomDoneCount >= this.roomTotalCount
+  }
+
+  get hasNextRoom(): boolean {
+    return this.roomIndex < ROOMS.length - 1
+  }
+
+  get categoriesOrganizedCount(): number {
+    return this.organizedCategories.size
+  }
+
+  hasOrganizedCategory(category: ItemCategory): boolean {
+    return this.organizedCategories.has(category)
+  }
+
+  getOrganizedCategories(): ItemCategory[] {
+    return [...this.organizedCategories]
+  }
+
+  step(dt: number): void {
+    this.elapsedSeconds += dt
+    this.roomElapsedSeconds += dt
+    if (this.comboTimer > 0) {
+      this.comboTimer = Math.max(0, this.comboTimer - dt)
+      if (this.comboTimer === 0) this.combo = 0
+    }
+  }
+
+  private bumpCombo(basePoints: number): { points: number; combo: number } {
+    this.combo = Math.min(CONFIG.score.comboMax, this.combo + 1)
+    this.comboTimer = CONFIG.score.comboWindow
+    const mult = 1 + (this.combo - 1) * 0.2
+    const points = Math.round(basePoints * mult)
+    this.score += points
+    return { points, combo: this.combo }
+  }
+
+  private checkRoomCompletion(): boolean {
+    if (!this.isRoomClean) return false
+    const alreadyCounted = this.roomsCleared > this.roomIndex
+    if (!alreadyCounted) {
+      this.roomsCleared = this.roomIndex + 1
+      const savedSec = Math.max(0, CONFIG.run.parSeconds - this.roomElapsedSeconds)
+      this.score += Math.round(savedSec * CONFIG.score.speedBonusPerSec)
+      if (this.roomIndex === ROOMS.length - 1) {
+        this.mansionCompleted = true
+        this.score += CONFIG.run.mansionBonus
+      }
+      return true
+    }
+    return false
+  }
+
+  recordStainCleaned(): ActionReward {
+    if (this.counts.stainsDone < this.counts.stainsTotal) this.counts.stainsDone += 1
+    this.stainsCleanedTotal += 1
+    const { points, combo } = this.bumpCombo(CONFIG.score.cleanStain)
+    return { points, combo, roomComplete: this.checkRoomCompletion() }
+  }
+
+  recordDustVacuumed(): ActionReward {
+    if (this.counts.dustDone < this.counts.dustTotal) this.counts.dustDone += 1
+    this.dustVacuumedTotal += 1
+    const { points, combo } = this.bumpCombo(CONFIG.score.vacuumDust)
+    return { points, combo, roomComplete: this.checkRoomCompletion() }
+  }
+
+  recordTrashBagged(): ActionReward {
+    if (this.counts.trashDone < this.counts.trashTotal) this.counts.trashDone += 1
+    this.trashBaggedTotal += 1
+    const { points, combo } = this.bumpCombo(CONFIG.score.bagTrash)
+    return { points, combo, roomComplete: this.checkRoomCompletion() }
+  }
+
+  recordFixCompleted(): ActionReward {
+    if (this.counts.fixesDone < this.counts.fixesTotal) this.counts.fixesDone += 1
+    this.fixesCompletedTotal += 1
+    const { points, combo } = this.bumpCombo(CONFIG.score.littleFix)
+    return { points, combo, roomComplete: this.checkRoomCompletion() }
+  }
+
+  recordBubblePopped(): { points: number } {
+    this.bubblesPoppedTotal += 1
+    this.score += CONFIG.score.popBubble
+    return { points: CONFIG.score.popBubble }
+  }
+
+  recordPoppableFinished(): ActionReward {
+    if (this.counts.poppablesDone < this.counts.poppablesTotal) this.counts.poppablesDone += 1
+    this.poppablesFinishedTotal += 1
+    const { points, combo } = this.bumpCombo(CONFIG.score.finishPoppable)
+    return { points, combo, roomComplete: this.checkRoomCompletion() }
+  }
+
+  /** Validate and score placing an everyday object into its matching home zone. */
+  placeItem(category: ItemCategory, zoneId: ZoneId): PlacementResult {
+    const meta = CATEGORY_META[category]
+    if (meta.zone !== zoneId) {
+      this.combo = 0
+      this.comboTimer = 0
+      return {
+        ok: false,
+        firstTimeCategory: false,
+        points: 0,
+        combo: this.combo,
+        expectedZone: meta.zone,
+        expectedZoneLabel: meta.zoneLabel,
+        itemLabel: meta.label,
+        roomComplete: false,
+      }
+    }
+
+    let firstTimeCategory = false
+    if (!this.organizedCategories.has(category)) {
+      this.organizedCategories.add(category)
+      firstTimeCategory = true
+    }
+
+    if (this.counts.propsDone < this.counts.propsTotal) this.counts.propsDone += 1
+    this.itemsTidiedTotal += 1
+
+    const gained = this.bumpCombo(CONFIG.score.placeItem)
+    const points = gained.points + (firstTimeCategory ? CONFIG.score.firstCategoryBonus : 0)
+    if (firstTimeCategory) this.score += CONFIG.score.firstCategoryBonus
+
+    return {
+      ok: true,
+      firstTimeCategory,
+      points,
+      combo: this.combo,
+      expectedZone: meta.zone,
+      expectedZoneLabel: meta.zoneLabel,
+      itemLabel: meta.label,
+      roomComplete: this.checkRoomCompletion(),
+    }
+  }
+
+  /** Sync absolute progress from an authoritative co-op snapshot cleanly. */
+  syncFromCoopSnapshot(
+    roomIndex: number,
+    counts: Partial<TaskCounts>,
+    learnedRules: ItemCategory[],
+    teamScore: number,
+  ): void {
+    if (roomIndex !== this.roomIndex) this.startRoom(roomIndex)
+    this.counts = { ...this.counts, ...counts }
+    for (const cat of learnedRules) {
+      this.organizedCategories.add(cat)
+    }
+    this.score = Math.max(this.score, teamScore)
+    this.checkRoomCompletion()
+  }
+
+  computeStars(): 1 | 2 | 3 {
+    if (this.score >= 5200 && this.roomsCleared >= ROOMS.length) return 3
+    if (this.score >= 2800 || this.roomsCleared >= 2) return 2
+    return 1
+  }
+
+  summary(): ScoreSummary {
+    return {
+      score: this.score,
+      stars: this.computeStars(),
+      roomsCleared: this.roomsCleared,
+      categoriesOrganized: this.organizedCategories.size,
+      stainsCleaned: this.stainsCleanedTotal,
+      dustVacuumed: this.dustVacuumedTotal,
+      trashBagged: this.trashBaggedTotal,
+      fixesCompleted: this.fixesCompletedTotal,
+      bubblesPopped: this.bubblesPoppedTotal,
+      poppablesFinished: this.poppablesFinishedTotal,
+      itemsTidied: this.itemsTidiedTotal,
+      elapsedSeconds: this.elapsedSeconds,
+    }
+  }
 }

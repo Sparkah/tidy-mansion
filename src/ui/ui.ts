@@ -1,22 +1,26 @@
 import type { Audio } from '../engine/audio'
+import type { HandControlMode } from '../engine/handControls'
 import type { I18n } from '../engine/i18n'
 import type { Input } from '../engine/input'
 import { insertScore, type Quality, type SaveData, type SaveStore } from '../engine/save'
 import { ASSET_URLS } from '../game/assetManifest'
 import type { HudSnapshot } from '../game/game'
-import { ALL_CATEGORIES, CATEGORIES } from '../game/rooms'
-import { formatClock, stars, tidyPercent, type RunState } from '../game/rules'
+import { ALL_CATEGORIES, type CleaningTool } from '../game/rooms'
+import { formatClock, type MansionRules, type ScoreSummary } from '../game/rules'
 
 export type Screen = 'boot' | 'title' | 'hud' | 'room_clear' | 'pause' | 'settings' | 'leaderboard' | 'results'
 
 export type UiActions = {
-  play(): void
+  playSolo(): void
   resume(): void
   restart(): void
   quit(): void
   retryBoot(): void
-  toggleRobotAssist(): void
+  selectTool(tool: CleaningTool): void
+  triggerSense(): void
   nextRoom(): void
+  toggleHandCam(): void
+  setHandMode(mode: HandControlMode): void
   settings(patch: Partial<SaveData>): void
 }
 
@@ -26,8 +30,22 @@ const ICON = {
   star: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 3 6.6 7.2.8-5.4 4.9 1.5 7.1L12 17.8 5.7 21.4l1.5-7.1L1.8 9.4 9 8.6Z" fill="currentColor"/></svg>',
   pause:
     '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="5" height="16" rx="1.5" fill="currentColor"/><rect x="14" y="4" width="5" height="16" rx="1.5" fill="currentColor"/></svg>',
-  robot:
-    '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="7" width="16" height="12" rx="4" fill="currentColor"/><circle cx="9.5" cy="13" r="1.8" fill="#1f1722"/><circle cx="14.5" cy="13" r="1.8" fill="#1f1722"/><rect x="11" y="2.5" width="2" height="4.5" rx="1" fill="currentColor"/><circle cx="12" cy="2.5" r="1.5" fill="#ffd35c"/></svg>',
+  wipes:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="9" width="16" height="9" rx="3" fill="currentColor"/><circle cx="8.5" cy="13.5" r="1.1" fill="#201724"/><circle cx="12.5" cy="12" r="1.1" fill="#201724"/><circle cx="15.5" cy="14.5" r="1.1" fill="#201724"/><path d="M7 6c1.5-1.5 3.5-1.5 5 0M14 5c1-1 2.5-1 3.5 0" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg>',
+  hoover:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="15" width="9" height="4" rx="1.5" fill="currentColor"/><path d="M8 15 15 6h5v5h-4l-4 4" stroke="currentColor" stroke-width="2.4" fill="none" stroke-linejoin="round"/><circle cx="18" cy="8.5" r="2.2" fill="#201724"/></svg>',
+  trash:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l-1.2 3h-3.6L9 4Z" fill="currentColor"/><path d="M6.5 9.5C6.5 7.5 8.5 7 12 7s5.5.5 5.5 2.5c0 3 1.5 5 1 8.5-.3 2-2.5 3-6.5 3s-6.2-1-6.5-3c-.5-3.5 1-5.5 1-8.5Z" fill="currentColor"/></svg>',
+  hands:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 12V6.5a1.2 1.2 0 1 1 2.4 0V11h.8V5.2a1.2 1.2 0 1 1 2.4 0V11h.8V6a1.2 1.2 0 1 1 2.4 0v5.5h.8V8.5a1.2 1.2 0 1 1 2.4 0V15c0 3.5-2.6 6-6 6h-1.2C8.8 21 6.5 19 5.3 16l-1.5-3.2a1.2 1.2 0 0 1 2.1-1.1L7 13.5V12Z" fill="currentColor"/></svg>',
+  webcam:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="10" r="6" stroke="currentColor" stroke-width="2.2" fill="none"/><circle cx="12" cy="10" r="2.3" fill="currentColor"/><path d="M7 19h10l-1.5-3h-7L7 19Z" fill="currentColor"/></svg>',
+}
+
+const HAND_MODE_HINT: Record<HandControlMode, string> = {
+  air: 'Wave Palm = Scrub · Fist = Hoover · Pinch = Pop/Grab · Peace = Dirt Sense',
+  finger: 'Point Finger = Aim exact bubble/stain · Pinch or Poke = Pop & Interact',
+  hybrid: 'Point Finger = Aim · Pinch = Pop/Grab · Wave = Scrub · Fist = Hoover · Peace = Sense',
 }
 
 export class Ui {
@@ -35,10 +53,9 @@ export class Ui {
   private readonly root: HTMLElement
   private readonly stack: Screen[] = []
   private hudCache = new Map<string, string>()
-  private lastRun?: RunState
+  private lastSummary?: ScoreSummary
   private savedRank = -1
   private navRepeat = 0
-  private lastLearnedKey = '__init__'
 
   constructor(
     private readonly i18n: I18n,
@@ -57,6 +74,10 @@ export class Ui {
     window.addEventListener('keydown', e => this.onKey(e))
     this.translate()
     this.refreshSettings()
+  }
+
+  get handPreviewCanvas(): HTMLCanvasElement | null {
+    return this.root.querySelector<HTMLCanvasElement>('.hand-preview-canvas')
   }
 
   show(screen: Screen): void {
@@ -99,8 +120,7 @@ export class Ui {
   }
 
   setBootProgress(progress: number, status?: string): void {
-    const bar = this.q<HTMLElement>('.boot-bar i')
-    bar.style.transform = `scaleX(${Math.max(0.05, Math.min(1, progress))})`
+    this.q<HTMLElement>('.boot-bar i').style.transform = `scaleX(${Math.max(0.05, Math.min(1, progress))})`
     if (status) this.q('.boot-label').textContent = status
     this.q('.boot-retry').classList.add('is-hidden')
   }
@@ -110,94 +130,150 @@ export class Ui {
     this.q('.boot-retry').classList.remove('is-hidden')
   }
 
-  // ─── HUD Updates ──────────────────────────────────────────────────────────
+  // ─── First-Person Gameplay HUD ─────────────────────────────────────────────
 
   updateHud(snap: HudSnapshot): void {
-    const { run } = snap
-    const pct = tidyPercent(run)
-    this.set('roomBadge', `Room ${run.roomIndex + 1} / ${run.totalRooms} • ${snap.roomSizeLabel}`)
+    this.set('roomBadge', snap.roomBadge)
     this.set('roomName', snap.roomName)
-    this.set('tidyText', `${pct}% (${run.roomTidied}/${run.roomTotal})`)
-    this.q<HTMLElement>('.tidy-bar i').style.transform = `scaleX(${Math.max(0.02, pct / 100)})`
-    this.set('score', run.score.toLocaleString('en-US'))
-    this.set('clock', formatClock(run.elapsed))
+    this.set('tidyText', `${snap.roomPercent}%`)
+    this.q<HTMLElement>('.tidy-bar i').style.transform = `scaleX(${Math.max(0.02, snap.roomPercent / 100)})`
+    this.set('score', snap.score.toLocaleString('en-US'))
+    this.set('clock', formatClock(snap.elapsed))
 
+    // 6-Category Room Task Checklist (including Bubble Wrap & Silicone Pop-Its!)
+    const c = snap.counts
+    this.setCheck('stains', `Wash Stains`, c.stainsDone, c.stainsTotal)
+    this.setCheck('dust', `Hoover Dust`, c.dustDone, c.dustTotal)
+    this.setCheck('trash', `Bag Trash`, c.trashDone, c.trashTotal)
+    this.setCheck('fixes', `Little Fixes`, c.fixesDone, c.fixesTotal)
+    this.setCheck('props', `Tidy Props`, c.propsDone, c.propsTotal)
+    this.setCheck('poppables', `Pop & Tidy`, c.poppablesDone, c.poppablesTotal)
+
+    // Combo badge
     const combo = this.q('.hud-combo')
-    combo.classList.toggle('is-active', run.combo > 1)
-    if (run.combo > 1) {
-      if (this.set('combo', `×${run.combo}`)) {
+    combo.classList.toggle('is-active', snap.combo > 1)
+    if (snap.combo > 1) {
+      if (this.set('combo', `×${snap.combo}`)) {
         combo.classList.remove('pop')
         void combo.offsetWidth
         combo.classList.add('pop')
       }
-      this.q<HTMLElement>('.hud-combo-bar i').style.transform = `scaleX(${Math.max(0, Math.min(1, run.comboTimer / 8))})`
+      this.q<HTMLElement>('.hud-combo-bar i').style.transform = `scaleX(${Math.max(0, Math.min(1, snap.comboTimer / 8.5))})`
     }
 
-    // Robot Brain checklist (only re-render when learned rule list changes)
-    const learnedKey = run.learnedRules.join(',')
-    if (learnedKey !== this.lastLearnedKey) {
-      this.lastLearnedKey = learnedKey
-      this.renderRobotMemory(run.learnedRules)
+    // Center crosshair vs Floating Webcam Fingertip Reticle
+    const hand = snap.hand
+    const fingerActive = hand.enabled && hand.handVisible && (hand.mode === 'finger' || hand.mode === 'hybrid')
+    const reticle = this.q('.reticle')
+    const handReticle = this.q('.hand-reticle')
+    const promptBox = this.q('.reticle-prompt')
+
+    reticle.classList.toggle('is-dimmed', fingerActive)
+    reticle.classList.toggle('is-targeted', !fingerActive && Boolean(snap.targetPrompt))
+    reticle.classList.toggle('is-wrong', !fingerActive && Boolean(snap.targetPrompt?.wrongTool))
+
+    handReticle.classList.toggle('is-active', fingerActive)
+    if (fingerActive) {
+      handReticle.style.left = `${(hand.cursorX * 100).toFixed(2)}%`
+      handReticle.style.top = `${(hand.cursorY * 100).toFixed(2)}%`
+      handReticle.classList.toggle('is-pinch', hand.pinching)
+      handReticle.classList.toggle('is-scrub', hand.scrubbing)
+      handReticle.classList.toggle('is-hoover', hand.hoovering)
+      handReticle.classList.toggle('is-targeted', Boolean(snap.targetPrompt))
     }
-    this.set('robotSkills', this.i18n.t('hud.robotSkills', { count: run.learnedRules.length, total: ALL_CATEGORIES.length }))
 
-    const assistBtn = this.q<HTMLButtonElement>('[data-action="toggle-robot"]')
-    assistBtn.classList.toggle('is-on', snap.robotAssistEnabled)
-    assistBtn.textContent = this.i18n.t(snap.robotAssistEnabled ? 'hud.robotAssistOn' : 'hud.robotAssistOff')
+    promptBox.classList.toggle('is-active', Boolean(snap.targetPrompt))
+    if (fingerActive) {
+      promptBox.style.left = `${Math.max(14, Math.min(86, hand.cursorX * 100)).toFixed(2)}%`
+      promptBox.style.top = `calc(${Math.max(12, Math.min(80, hand.cursorY * 100)).toFixed(2)}% + 28px)`
+    } else {
+      promptBox.style.left = '50%'
+      promptBox.style.top = 'calc(50% + 24px)'
+    }
 
-    // Continue-to-next-room CTA button in HUD when room is cleared
+    if (snap.targetPrompt) {
+      this.set('promptTitle', snap.targetPrompt.title)
+      this.set('promptAction', snap.targetPrompt.action)
+      const progWrap = this.q('.prompt-prog')
+      const hasProg = snap.targetPrompt.progress !== null
+      progWrap.classList.toggle('is-hidden', !hasProg)
+      if (hasProg && snap.targetPrompt.progress !== null) {
+        const pct = Math.round(snap.targetPrompt.progress * 100)
+        this.q<HTMLElement>('.prompt-prog i').style.transform = `scaleX(${Math.max(0.03, snap.targetPrompt.progress)})`
+        this.set('promptPct', snap.targetPrompt.progressLabel ?? `${pct}% clean`)
+      }
+    }
+
+    // Held object banner
+    const heldPill = this.q('.hud-held-pill')
+    heldPill.classList.toggle('is-active', Boolean(snap.heldLabel))
+    if (snap.heldLabel) this.set('heldPill', `Carrying: ${snap.heldLabel} (Aim at matching furniture & Click/Pinch)`)
+
+    // Active tool hotbar slot
+    for (const btn of this.qa<HTMLButtonElement>('.tool-slot')) {
+      btn.classList.toggle('is-selected', btn.dataset.tool === snap.activeTool)
+    }
+
+    // Dirt Sense button state
+    const senseBtn = this.q<HTMLButtonElement>('[data-action="sense"]')
+    senseBtn.classList.toggle('is-active', snap.senseActive)
+    senseBtn.textContent = snap.senseActive
+      ? 'Dirt Sense ON'
+      : snap.senseCooldown > 0
+        ? `Sense (${Math.ceil(snap.senseCooldown)}s)`
+        : 'Dirt Sense [Q]'
+
+    // Next Room CTA when 100% spotless
     const nextBtn = this.q<HTMLButtonElement>('.hud-next-room')
-    const showNext = run.phase === 'room_complete' && Boolean(snap.nextRoomName)
+    const showNext = snap.doorUnlocked && Boolean(snap.nextRoomName)
     nextBtn.classList.toggle('is-hidden', !showNext)
     if (showNext && snap.nextRoomName) {
-      nextBtn.textContent = this.i18n.t('hud.nextRoomBtn', { room: snap.nextRoomName })
+      nextBtn.textContent = `Enter ${snap.nextRoomName} →`
     }
 
-    // Held item / Hover tooltip bar
-    const actionBar = this.q('.hud-action-pill')
-    let pillText = ''
-    if (snap.heldLabel) {
-      pillText = snap.hoverHint ?? this.i18n.t('hud.holding', { item: snap.heldLabel })
-    } else if (snap.hoverHint) {
-      pillText = snap.hoverHint
-    }
-    actionBar.classList.toggle('is-active', Boolean(pillText))
-    if (pillText) this.set('actionPill', pillText)
+    // Webcam Hand-Gesture Controls HUD Widget
+    const handToggleBtn = this.q<HTMLButtonElement>('[data-action="toggle-hand"]')
+    handToggleBtn.classList.toggle('is-on', hand.enabled)
+    handToggleBtn.classList.toggle('is-loading', hand.status === 'loading')
+    this.set(
+      'handToggleLabel',
+      hand.status === 'loading' ? 'Starting Cam...' : hand.enabled ? 'Hand Cam: ON' : 'Hand Cam: OFF',
+    )
 
-    // Tutorial step guide in Room 1
-    const tut = this.q('.hint')
-    tut.classList.toggle('is-active', Boolean(snap.tutorialMessage))
-    if (snap.tutorialMessage) this.set('tutorial', snap.tutorialMessage)
-
-    // Floating 3D-anchored speech bubble above Pip
-    const bubble = this.q<HTMLElement>('.robot-bubble')
-    if (snap.robotScreenPos && this.screen === 'hud') {
-      const clampedX = Math.max(120, Math.min(window.innerWidth - 140, snap.robotScreenPos.x))
-      const clampedY = Math.max(88, Math.min(window.innerHeight - 130, snap.robotScreenPos.y))
-      bubble.style.transform = `translate(${clampedX}px, ${clampedY}px) translate(-50%, -100%)`
-      bubble.classList.add('is-active')
-      this.set('robotBubble', snap.robotBubble)
-    } else {
-      bubble.classList.remove('is-active')
+    const handPanel = this.q('.hand-panel')
+    handPanel.classList.toggle('is-hidden', !hand.enabled && hand.status !== 'error')
+    for (const mb of this.qa<HTMLButtonElement>('.hand-mode-btn')) {
+      mb.classList.toggle('is-active', mb.dataset.handMode === hand.mode)
     }
+    this.set('handGesture', hand.errorMessage ? hand.errorMessage : hand.gestureLabel)
+    this.set('handCheat', HAND_MODE_HINT[hand.mode])
+    const gestureBadge = this.q('.hand-gesture-badge')
+    gestureBadge.classList.toggle('is-active', hand.handVisible && hand.gesture !== 'none')
+    gestureBadge.classList.toggle('is-error', hand.status === 'error')
+    this.q('.hand-preview-wrap').classList.toggle('is-hidden', !hand.enabled)
+
+    // Bottom subtle control reminder
+    const lockHint = this.q('.hud-controls-tip')
+    lockHint.textContent = hand.enabled
+      ? 'Hand Cam Active + WASD Walk · Right-Drag Look · 1-4 Tools · Q Dirt Sense · Click Hand Cam to switch modes'
+      : snap.pointerLocked
+        ? 'WASD Move · Shift Sprint · C Crouch · 1-4 Tools · Q Dirt Sense · E Quick Fix · Esc Pause'
+        : 'Click room to lock mouse look (or Right-Drag) · WASD Walk · 1-4 Tools · Try Hand Cam (top right)!'
   }
 
-  private renderRobotMemory(learned: readonly string[]): void {
-    const set = new Set(learned)
-    const list = this.q('.robot-rules-list')
-    list.innerHTML = ALL_CATEGORIES.map(cat => {
-      const meta = CATEGORIES[cat]
-      const on = set.has(cat)
-      return `<li class="${on ? 'is-learned' : ''}"><i style="--dot:${meta.accentHex}"></i><span>${meta.ruleText}</span><b>${on ? '✓' : '—'}</b></li>`
-    }).join('')
+  private setCheck(key: string, label: string, done: number, total: number): void {
+    const li = this.q(`[data-check="${key}"]`)
+    const complete = total > 0 && done >= total
+    li.classList.toggle('is-done', complete)
+    this.set(`chk_${key}`, `${label}: ${done}/${total}`)
   }
 
   popup(text: string, at: { x: number; y: number }, kind: 'score' | 'teach' | 'robot' | 'wrong'): void {
     const el = document.createElement('div')
     el.className = `popup popup-${kind}`
     el.textContent = text
-    el.style.left = `${Math.max(80, Math.min(window.innerWidth - 80, at.x))}px`
-    el.style.top = `${Math.max(70, Math.min(window.innerHeight - 70, at.y))}px`
+    el.style.left = `${Math.max(90, Math.min(window.innerWidth - 90, at.x))}px`
+    el.style.top = `${Math.max(80, Math.min(window.innerHeight - 90, at.y))}px`
     this.q('.popups').append(el)
     el.addEventListener('animationend', () => el.remove())
   }
@@ -210,87 +286,65 @@ export class Ui {
     el.classList.add('show')
   }
 
-  showRoomCleared(run: RunState, currentRoomName: string, nextRoomName: string): void {
-    this.q('.rc-title').textContent = this.i18n.t('room.clearedBanner', { room: currentRoomName })
-    this.q('.rc-sub').textContent = this.i18n.t('room.unlockedSub', { count: run.learnedRules.length })
-    this.q('.rc-cta-text').textContent = this.i18n.t('room.continueCta', { room: nextRoomName })
-    this.q('.rc-stats').textContent = `${run.roomTidied}/${run.roomTotal} items tidy • ${run.learnedRules.length} rules learned by Pip`
+  showRoomCleared(summary: ScoreSummary, currentRoomName: string, nextRoomName: string): void {
+    this.q('.rc-title').textContent = `${currentRoomName} Spotless!`
+    this.q('.rc-sub').textContent = `Grand doors unlocked! Your desk and room sparkle — step into the next bigger mansion room.`
+    this.q('.rc-cta-text').textContent = `Enter ${nextRoomName}`
+    this.q('.rc-stats').textContent =
+      `${summary.stainsCleaned} stains · ${summary.dustVacuumed} hoovered · ${summary.bubblesPopped} bubbles popped · ${summary.trashBagged} trash · ${summary.fixesCompleted} fixes`
     this.show('room_clear')
   }
 
-  // ─── Results Screen ───────────────────────────────────────────────────────
-
-  showResults(run: RunState): void {
-    this.lastRun = run
+  showResults(summary: ScoreSummary, rules: MansionRules): void {
+    this.lastSummary = summary
     this.savedRank = -1
     const el = this.q('[data-screen="results"]')
     el.classList.add('is-won')
 
-    const n = stars(run)
     for (const [i, s] of this.qa('.results-stars .star').entries()) {
-      s.classList.toggle('is-on', i < n)
-      ;(s as HTMLElement).style.animationDelay = `${0.25 + i * 0.2}s`
+      s.classList.toggle('is-on', i < summary.stars)
+      ;(s as HTMLElement).style.animationDelay = `${0.2 + i * 0.18}s`
     }
 
     const fmt = (v: number) => v.toLocaleString('en-US')
-    this.q('.r-items').textContent = `${run.totalTidied} / ${run.grandTotalItems}`
-    this.q('.r-rules').textContent = `${run.learnedRules.length} / ${ALL_CATEGORIES.length}`
-    this.q('.r-robot').textContent = `${run.robotPlacements}`
-    this.q('.r-time').textContent = formatClock(run.elapsed)
-    this.q('.r-speed-bonus').textContent = `+${fmt(run.speedBonus)}`
-    this.q('.r-mansion-bonus').textContent = `+${fmt(run.mansionBonus)}`
-    this.q('.r-total').textContent = fmt(run.score)
-
-    // Populate Robot Training Dataset preview (JSON) for Play with Purposes demo
-    const logPre = this.q<HTMLPreElement>('.training-log-pre')
-    logPre.textContent = JSON.stringify(
-      {
-        game: 'Tidy Mansion',
-        purpose: 'Teach a virtual household robot where everyday objects belong through play',
-        learnedRules: run.learnedRules.map(cat => ({
-          category: cat,
-          object: CATEGORIES[cat].label,
-          destination: CATEGORIES[cat].zoneLabel,
-        })),
-        demonstrations: run.trainingLog,
-      },
-      null,
-      2,
-    )
-    logPre.classList.add('is-hidden')
-    this.q('[data-action="toggle-log"] span').textContent = this.i18n.t('results.exportLog')
+    this.q('.r-stains').textContent = `${summary.stainsCleaned}`
+    this.q('.r-dust').textContent = `${summary.dustVacuumed}`
+    this.q('.r-trash-fix').textContent = `${summary.trashBagged} bagged / ${summary.fixesCompleted} fixed`
+    this.q('.r-popped').textContent = `${summary.bubblesPopped} bubbles (${summary.poppablesFinished} tidied)`
+    this.q('.r-organized').textContent = `${summary.itemsTidied} items (${summary.categoriesOrganized}/${ALL_CATEGORIES.length} habits)`
+    this.q('.r-time').textContent = formatClock(summary.elapsedSeconds)
+    this.q('.r-total').textContent = fmt(summary.score)
 
     const best = this.save.data.leaderboard[0]?.score ?? 0
-    this.q('.results-best').classList.toggle('is-active', !run.unranked && run.score > best && run.score > 0)
+    this.q('.results-best').classList.toggle('is-active', !rules.unranked && summary.score > best && summary.score > 0)
     const form = this.q('.results-save')
     form.classList.toggle(
       'is-hidden',
-      run.unranked || run.score <= 0 || insertScore(this.save.data.leaderboard, this.entry(run)).rank < 0,
+      rules.unranked || summary.score <= 0 || insertScore(this.save.data.leaderboard, this.entry(summary)).rank < 0,
     )
     form.classList.remove('is-saved')
     this.q<HTMLInputElement>('.results-name').value = this.save.data.playerName
     this.q('.results-rank').textContent = ''
-    this.translate()
     this.show('results')
   }
 
-  private entry(run: RunState) {
+  private entry(summary: ScoreSummary) {
     return {
       name: this.q<HTMLInputElement>('.results-name')?.value.trim().slice(0, 16) || this.save.data.playerName,
-      score: run.score,
-      seconds: Math.round(run.elapsed),
+      score: summary.score,
+      seconds: Math.round(summary.elapsedSeconds),
       at: Date.now(),
     }
   }
 
   private saveScore(): void {
-    if (!this.lastRun || this.lastRun.unranked || this.savedRank >= 0) return
-    const entry = this.entry(this.lastRun)
+    if (!this.lastSummary || this.savedRank >= 0) return
+    const entry = this.entry(this.lastSummary)
     const { board, rank } = insertScore(this.save.data.leaderboard, entry)
     this.save.update({ leaderboard: board, playerName: entry.name })
     this.savedRank = rank
     this.q('.results-save').classList.add('is-saved')
-    this.q('.results-rank').textContent = rank >= 0 ? this.i18n.t('results.rank', { rank: rank + 1 }) : ''
+    this.q('.results-rank').textContent = rank >= 0 ? `#${rank + 1} on board!` : ''
     this.audio.play('ui')
   }
 
@@ -298,7 +352,7 @@ export class Ui {
     const list = this.q('.board')
     const board = this.save.data.leaderboard
     if (board.length === 0) {
-      list.innerHTML = `<li class="board-empty">${this.i18n.t('leaderboard.empty')}</li>`
+      list.innerHTML = `<li class="board-empty">No scores saved yet — finish cleaning the Mansion to set the first record!</li>`
       return
     }
     list.innerHTML = board
@@ -314,7 +368,7 @@ export class Ui {
     const best = this.save.data.leaderboard[0]?.score ?? 0
     const el = this.q('.title-best')
     el.classList.toggle('is-hidden', best <= 0)
-    el.textContent = this.i18n.t('menu.best', { score: best.toLocaleString('en-US') })
+    el.textContent = `Best: ${best.toLocaleString('en-US')}`
   }
 
   refreshSettings(): void {
@@ -325,7 +379,7 @@ export class Ui {
     for (const t of this.qa<HTMLButtonElement>('.toggle')) {
       const on = d[t.dataset.setting as 'muted' | 'invertY' | 'reducedMotion'] === true
       t.setAttribute('aria-pressed', String(on))
-      t.querySelector('span')!.setAttribute('data-i18n', on ? 'settings.on' : 'settings.off')
+      t.querySelector('span')!.textContent = on ? 'On' : 'Off'
     }
     for (const b of this.qa<HTMLButtonElement>('.seg button')) {
       const key = b.parentElement!.dataset.setting as 'quality'
@@ -334,15 +388,25 @@ export class Ui {
     for (const r of this.qa<HTMLInputElement>('input[type="range"]')) {
       r.style.setProperty('--fill', `${((Number(r.value) - Number(r.min)) / (Number(r.max) - Number(r.min))) * 100}%`)
     }
-    this.translate()
   }
 
-  // ─── Events ───────────────────────────────────────────────────────────────
+  // ─── DOM Events ────────────────────────────────────────────────────────────
 
   private onClick(e: MouseEvent): void {
-    const target = (e.target as HTMLElement).closest<HTMLElement>('[data-action], .toggle, .seg button')
+    const target = (e.target as HTMLElement).closest<HTMLElement>(
+      '[data-action], [data-tool], [data-hand-mode], .toggle, .seg button',
+    )
     if (!target) return
     this.audio.unlock()
+
+    if (target.dataset.tool) {
+      this.actions.selectTool(target.dataset.tool as CleaningTool)
+      return
+    }
+    if (target.dataset.handMode) {
+      this.actions.setHandMode(target.dataset.handMode as HandControlMode)
+      return
+    }
     if (target.matches('.toggle')) {
       const key = target.dataset.setting as 'muted' | 'invertY' | 'reducedMotion'
       this.actions.settings({ [key]: !this.save.data[key] })
@@ -357,9 +421,16 @@ export class Ui {
       this.audio.play('ui')
       return
     }
+
     switch (target.dataset.action) {
       case 'play':
-        this.actions.play()
+        this.actions.playSolo()
+        break
+      case 'toggle-hand':
+        this.actions.toggleHandCam()
+        break
+      case 'sense':
+        this.actions.triggerSense()
         break
       case 'resume':
         this.actions.resume()
@@ -373,9 +444,6 @@ export class Ui {
       case 'retry-boot':
         this.actions.retryBoot()
         break
-      case 'toggle-robot':
-        this.actions.toggleRobotAssist()
-        break
       case 'next-room':
         this.show('hud')
         this.actions.nextRoom()
@@ -383,13 +451,6 @@ export class Ui {
       case 'stay-room':
         this.show('hud')
         break
-      case 'toggle-log': {
-        const pre = this.q('.training-log-pre')
-        const hidden = pre.classList.toggle('is-hidden')
-        target.querySelector('span')!.textContent = this.i18n.t(hidden ? 'results.exportLog' : 'results.hideLog')
-        this.audio.play('ui')
-        break
-      }
       case 'settings':
         this.push('settings')
         break
@@ -427,7 +488,7 @@ export class Ui {
       }
       return
     }
-    if (e.code === 'ArrowDown' || e.code === 'ArrowUp') {
+    if (!typing && (e.code === 'ArrowDown' || e.code === 'ArrowUp')) {
       e.preventDefault()
       this.moveFocus(e.code === 'ArrowDown' ? 1 : -1)
     }
@@ -470,22 +531,14 @@ export class Ui {
     for (const el of this.root.querySelectorAll<HTMLElement>('[data-i18n]')) {
       el.textContent = this.i18n.t(el.dataset.i18n!)
     }
-    for (const el of this.root.querySelectorAll<HTMLElement>('[data-i18n-label]')) {
-      el.setAttribute('aria-label', this.i18n.t(el.dataset.i18nLabel!))
-    }
-    for (const el of this.root.querySelectorAll<HTMLInputElement>('[data-i18n-placeholder]')) {
-      el.placeholder = this.i18n.t(el.dataset.i18nPlaceholder!)
-    }
-    if (this.screen === 'title') this.renderBest()
-    if (this.screen === 'leaderboard') this.renderLeaderboard()
-    this.hudCache.clear()
     document.title = 'Tidy Mansion'
   }
 
   private set(slot: string, text: string): boolean {
     if (this.hudCache.get(slot) === text) return false
     this.hudCache.set(slot, text)
-    this.q(`[data-slot="${slot}"]`).textContent = text
+    const el = this.root.querySelector<HTMLElement>(`[data-slot="${slot}"]`)
+    if (el) el.textContent = text
     return true
   }
 
@@ -499,16 +552,16 @@ export class Ui {
 
   private template(): string {
     const range = (name: string, label: string, min: number, max: number, step: number) =>
-      `<label class="row"><span data-i18n="${label}"></span><input data-nav type="range" name="${name}" min="${min}" max="${max}" step="${step}"></label>`
+      `<label class="row"><span>${label}</span><input data-nav type="range" name="${name}" min="${min}" max="${max}" step="${step}"></label>`
     const toggle = (setting: string, label: string) =>
-      `<div class="row"><span data-i18n="${label}"></span><button data-nav class="toggle" data-setting="${setting}" aria-pressed="false"><i></i><span></span></button></div>`
+      `<div class="row"><span>${label}</span><button data-nav class="toggle" data-setting="${setting}" aria-pressed="false"><i></i><span>Off</span></button></div>`
     return /* html */ `
 <section class="screen screen-boot is-active" data-screen="boot">
   <img class="boot-crest" src="${ASSET_URLS.favicon}" alt="Tidy Mansion crest" width="112" height="112" />
-  <div class="boot-logo" data-i18n="game.title"></div>
+  <div class="boot-logo">Tidy Mansion</div>
   <div class="boot-bar"><i></i></div>
-  <div class="boot-label" data-i18n="boot.loading"></div>
-  <button class="btn btn-small boot-retry is-hidden" data-action="retry-boot"><span data-i18n="boot.retry"></span></button>
+  <div class="boot-label">Preparing mansion rooms &amp; Mirelo audio...</div>
+  <button class="btn btn-small boot-retry is-hidden" data-action="retry-boot"><span>Retry</span></button>
 </section>
 
 <section class="screen screen-title" data-screen="title">
@@ -517,146 +570,187 @@ export class Ui {
   <div class="title-block">
     <div class="logo">
       <img class="logo-crest" src="${ASSET_URLS.favicon}" alt="" width="76" height="76" />
-      <h1 class="logo-text" data-i18n="game.title"></h1>
+      <h1 class="logo-text">Tidy Mansion</h1>
     </div>
-    <p class="tagline" data-i18n="game.tagline"></p>
-    <div class="title-pill">3 Mansion Rooms • Teach Virtual Robot Pip • Play with Purposes</div>
+    <p class="tagline">Gamify your desk &amp; mansion — scrub real stains with wipes, hoover cobwebs, pop every Bubble Wrap blister &amp; Pop-It dimple by hand, fix crooked frames, and unlock bigger rooms with Mirelo Studio sound &amp; optional Webcam Hand Controls.</p>
+    <div class="title-pill">First-Person 3D • Mirelo Studio Audio • Webcam Hand Mode • Gamify Your Desk</div>
     <nav class="menu">
-      <button data-nav class="btn btn-primary" data-action="play"><span data-i18n="menu.play"></span></button>
-      <button data-nav class="btn" data-action="leaderboard"><span data-i18n="menu.leaderboard"></span></button>
-      <button data-nav class="btn" data-action="settings"><span data-i18n="menu.settings"></span></button>
+      <button data-nav class="btn btn-primary" data-action="play"><span>Play Tidy Mansion</span></button>
+      <button data-nav class="btn" data-action="leaderboard"><span>Leaderboard</span></button>
+      <button data-nav class="btn" data-action="settings"><span>Settings</span></button>
     </nav>
   </div>
-  <footer class="bottom-bar"><div class="prompts"><span><kbd>Click</kbd> Pick up &amp; place</span><span><kbd>Drag</kbd> Orbit 3D room</span></div><small data-i18n="credits.fonts"></small></footer>
+  <footer class="bottom-bar">
+    <div class="prompts">
+      <span><kbd>WASD</kbd> Walk</span>
+      <span><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>4</kbd> Tools</span>
+      <span><kbd>LMB</kbd> Scrub / Pop</span>
+      <span><kbd>Q</kbd> Dirt Sense</span>
+      <span><kbd>CAM</kbd> Hand Gestures</span>
+    </div>
+    <small>Gaming Hack: Play with Purposes • Powered by Mirelo Studio</small>
+  </footer>
 </section>
 
 <section class="screen screen-hud" data-screen="hud">
   <div class="popups"></div>
-  <div class="robot-bubble"><span class="robot-bubble-icon">${ICON.robot}</span><span data-slot="robotBubble"></span></div>
+
+  <!-- Center FPS Crosshair, Floating Webcam Fingertip Reticle & Contextual Prompt -->
+  <div class="reticle" aria-hidden="true"><i></i></div>
+  <div class="hand-reticle" aria-hidden="true"><i></i></div>
+  <div class="reticle-prompt">
+    <div class="prompt-title" data-slot="promptTitle"></div>
+    <div class="prompt-action" data-slot="promptAction"></div>
+    <div class="prompt-prog is-hidden">
+      <div class="prompt-prog-bar"><i></i></div>
+      <span data-slot="promptPct">0%</span>
+    </div>
+  </div>
 
   <div class="hud-top-left">
     <div class="hud-room-card">
-      <div class="hud-room-badge" data-slot="roomBadge"></div>
-      <div class="hud-room-name" data-slot="roomName"></div>
-      <div class="tidy-row">
-        <span data-i18n="hud.tidy"></span>
-        <b data-slot="tidyText">0%</b>
-      </div>
+      <div class="hud-room-badge" data-slot="roomBadge">Room 1 of 3</div>
+      <div class="hud-room-name" data-slot="roomName">Cozy Study Nook</div>
+      <div class="tidy-row"><span>Cleanliness</span><b data-slot="tidyText">0%</b></div>
       <div class="tidy-bar"><i></i></div>
+      <ul class="task-checklist">
+        <li data-check="stains"><i></i><span data-slot="chk_stains">Wash Stains: 0/4</span></li>
+        <li data-check="dust"><i></i><span data-slot="chk_dust">Hoover Dust: 0/4</span></li>
+        <li data-check="trash"><i></i><span data-slot="chk_trash">Bag Trash: 0/4</span></li>
+        <li data-check="fixes"><i></i><span data-slot="chk_fixes">Little Fixes: 0/2</span></li>
+        <li data-check="props"><i></i><span data-slot="chk_props">Tidy Props: 0/4</span></li>
+        <li data-check="poppables"><i></i><span data-slot="chk_poppables">Pop &amp; Tidy: 0/2</span></li>
+      </ul>
     </div>
-    <div class="hud-score"><span data-i18n="hud.score"></span><b data-slot="score">0</b></div>
+    <div class="hud-score-row">
+      <div class="hud-score"><span>Score</span><b data-slot="score">0</b></div>
+      <div class="hud-clock"><b data-slot="clock">0:00</b></div>
+    </div>
   </div>
 
   <div class="hud-top-center">
-    <div class="hud-clock"><b data-slot="clock">0:00</b></div>
     <button class="btn btn-primary btn-small hud-next-room is-hidden" data-action="next-room"></button>
   </div>
 
   <div class="hud-top-right">
-    <div class="robot-card">
-      <div class="robot-card-head">
-        <span class="robot-card-icon">${ICON.robot}</span>
-        <div>
-          <div class="robot-card-title" data-i18n="hud.robotBrain"></div>
-          <div class="robot-card-sub" data-slot="robotSkills">0 / 8 rules learned</div>
+    <div class="hand-hud-card">
+      <button class="hand-toggle-btn" data-action="toggle-hand" title="Toggle on-device Webcam Hand-Gesture Controls (WASD & Mouse stay active)">
+        <i>${ICON.webcam}</i>
+        <span data-slot="handToggleLabel">Hand Cam: OFF</span>
+      </button>
+      <div class="hand-panel is-hidden">
+        <div class="hand-mode-pills" role="group" aria-label="Webcam Hand Control Mode">
+          <button class="hand-mode-btn" data-hand-mode="air">Air-Clean</button>
+          <button class="hand-mode-btn" data-hand-mode="finger">Finger Pop</button>
+          <button class="hand-mode-btn is-active" data-hand-mode="hybrid">Hybrid</button>
         </div>
+        <div class="hand-preview-wrap">
+          <canvas class="hand-preview-canvas" width="188" height="126"></canvas>
+        </div>
+        <div class="hand-gesture-badge" data-slot="handGesture">Show Hand to Cam</div>
+        <div class="hand-cheat" data-slot="handCheat"></div>
       </div>
-      <ul class="robot-rules-list"></ul>
-      <button class="robot-toggle-btn is-on" data-action="toggle-robot"></button>
     </div>
-    <button class="hud-pause" data-action="pause" data-i18n-label="touch.pause">${ICON.pause}</button>
+    <button class="hud-pause" data-action="pause" aria-label="Pause">${ICON.pause}</button>
   </div>
 
-  <div class="hud-combo"><b data-slot="combo"></b><span data-i18n="hud.combo"></span><div class="hud-combo-bar"><i></i></div></div>
+  <div class="hud-combo"><b data-slot="combo"></b><span>Streak</span><div class="hud-combo-bar"><i></i></div></div>
   <div class="banner"></div>
-  <div class="hud-action-pill"><span class="pill-sparkle">${ICON.sparkle}</span><span data-slot="actionPill"></span></div>
-  <div class="hint"><span data-slot="tutorial"></span></div>
-  <div class="hud-controls-tip" data-i18n="hud.controlsBar"></div>
+  <div class="hud-held-pill"><span class="pill-sparkle">${ICON.sparkle}</span><span data-slot="heldPill"></span></div>
+
+  <!-- House-Flipper Style Bottom 4-Tool Hotbar + Dirt Sense -->
+  <div class="tool-dock">
+    <button class="tool-slot is-selected" data-tool="wipes"><kbd>1</kbd><i>${ICON.wipes}</i><span>Wipes</span></button>
+    <button class="tool-slot" data-tool="hoover"><kbd>2</kbd><i>${ICON.hoover}</i><span>Hoover</span></button>
+    <button class="tool-slot" data-tool="trash"><kbd>3</kbd><i>${ICON.trash}</i><span>Trash Bag</span></button>
+    <button class="tool-slot" data-tool="hands"><kbd>4</kbd><i>${ICON.hands}</i><span>Hands</span></button>
+    <button class="sense-btn" data-action="sense">Dirt Sense [Q]</button>
+  </div>
+
+  <div class="hud-controls-tip">Click room to lock mouse look · WASD Walk · 1-4 Tools · Q Dirt Sense · Try Hand Cam!</div>
 </section>
 
 <section class="screen screen-modal" data-screen="room_clear">
   <div class="modal modal-room-clear">
     <div class="rc-badge">${ICON.sparkle}</div>
-    <h2 class="modal-title rc-title"></h2>
+    <h2 class="modal-title rc-title">Room Spotless!</h2>
     <p class="rc-sub"></p>
     <div class="rc-stats"></div>
     <nav class="menu menu-row">
-      <button data-nav class="btn btn-primary" data-action="next-room"><span class="rc-cta-text"></span></button>
-      <button data-nav class="btn" data-action="stay-room"><span data-i18n="room.stayCta"></span></button>
+      <button data-nav class="btn btn-primary" data-action="next-room"><span class="rc-cta-text">Enter Next Room</span></button>
+      <button data-nav class="btn" data-action="stay-room"><span>Admire Room</span></button>
     </nav>
   </div>
 </section>
 
 <section class="screen screen-pause screen-modal" data-screen="pause">
   <div class="modal">
-    <h2 class="modal-title" data-i18n="pause.title"></h2>
+    <h2 class="modal-title">Paused</h2>
     <nav class="menu">
-      <button data-nav class="btn btn-primary" data-action="resume"><span data-i18n="menu.continue"></span></button>
-      <button data-nav class="btn" data-action="restart"><span data-i18n="menu.restart"></span></button>
-      <button data-nav class="btn" data-action="settings"><span data-i18n="menu.settings"></span></button>
-      <button data-nav class="btn" data-action="quit"><span data-i18n="menu.quit"></span></button>
+      <button data-nav class="btn btn-primary" data-action="resume"><span>Resume Cleaning</span></button>
+      <button data-nav class="btn" data-action="restart"><span>Restart Run</span></button>
+      <button data-nav class="btn" data-action="settings"><span>Settings</span></button>
+      <button data-nav class="btn" data-action="quit"><span>Back to Title</span></button>
     </nav>
   </div>
 </section>
 
 <section class="screen screen-settings screen-modal" data-screen="settings">
   <div class="modal modal-wide">
-    <h2 class="modal-title" data-i18n="settings.title"></h2>
+    <h2 class="modal-title">Settings</h2>
     <div class="settings-grid">
-      <fieldset><legend data-i18n="settings.audio"></legend>
-        ${range('musicVolume', 'settings.music', 0, 1, 0.05)}
-        ${range('sfxVolume', 'settings.sfx', 0, 1, 0.05)}
-        ${toggle('muted', 'settings.mute')}
+      <fieldset><legend>Audio (Mirelo Studio)</legend>
+        ${range('musicVolume', 'Music', 0, 1, 0.05)}
+        ${range('sfxVolume', 'Cleaning & Pop SFX', 0, 1, 0.05)}
+        ${toggle('muted', 'Mute All')}
       </fieldset>
-      <fieldset><legend data-i18n="settings.controls"></legend>
-        ${range('sensitivity', 'settings.sensitivity', 0.2, 3, 0.1)}
-        ${toggle('invertY', 'settings.invertY')}
+      <fieldset><legend>Controls</legend>
+        ${range('sensitivity', 'Mouse Look Speed', 0.2, 3, 0.1)}
+        ${toggle('invertY', 'Invert Look Y')}
       </fieldset>
-      <fieldset><legend data-i18n="settings.display"></legend>
-        <div class="row"><span data-i18n="settings.quality"></span><div class="seg" data-setting="quality">
-          <button data-nav data-value="low" data-i18n="settings.quality.low"></button><button data-nav data-value="medium" data-i18n="settings.quality.medium"></button><button data-nav data-value="high" data-i18n="settings.quality.high"></button>
+      <fieldset><legend>Display</legend>
+        <div class="row"><span>Graphics Quality</span><div class="seg" data-setting="quality">
+          <button data-nav data-value="low">Low</button><button data-nav data-value="medium">Med</button><button data-nav data-value="high">High</button>
         </div></div>
-        ${toggle('reducedMotion', 'settings.reducedMotion')}
+        ${toggle('reducedMotion', 'Reduced Motion')}
       </fieldset>
     </div>
-    <nav class="menu menu-row"><button data-nav class="btn" data-action="back"><span data-i18n="menu.back"></span></button></nav>
+    <nav class="menu menu-row"><button data-nav class="btn" data-action="back"><span>Back</span></button></nav>
   </div>
 </section>
 
 <section class="screen screen-leaderboard screen-modal" data-screen="leaderboard">
   <div class="modal">
-    <h2 class="modal-title" data-i18n="leaderboard.title"></h2>
-    <div class="board-head"><b>#</b><span></span><span data-i18n="leaderboard.time"></span><em data-i18n="leaderboard.score"></em></div>
+    <h2 class="modal-title">Mansion Records</h2>
+    <div class="board-head"><b>#</b><span>Cleaner</span><span>Time</span><em>Score</em></div>
     <ol class="board"></ol>
-    <nav class="menu menu-row"><button data-nav class="btn" data-action="back"><span data-i18n="menu.back"></span></button></nav>
+    <nav class="menu menu-row"><button data-nav class="btn" data-action="back"><span>Back</span></button></nav>
   </div>
 </section>
 
 <section class="screen screen-results screen-modal" data-screen="results">
   <div class="modal modal-results">
     <div class="results-stars">${`<span class="star">${ICON.star}</span>`.repeat(3)}</div>
-    <h2 class="results-title modal-title" data-i18n="results.won"></h2>
-    <div class="results-best" data-i18n="results.newBest"></div>
+    <h2 class="results-title modal-title">Mansion Spotless!</h2>
+    <div class="results-best">New High Score!</div>
     <dl class="results-table">
-      <div><dt data-i18n="results.items"></dt><dd class="r-items"></dd></div>
-      <div><dt data-i18n="results.rules"></dt><dd class="r-rules"></dd></div>
-      <div><dt data-i18n="results.robotAssists"></dt><dd class="r-robot"></dd></div>
-      <div><dt data-i18n="results.time"></dt><dd class="r-time"></dd></div>
-      <div><dt data-i18n="results.speedBonus"></dt><dd class="r-speed-bonus"></dd></div>
-      <div><dt data-i18n="results.mansionBonus"></dt><dd class="r-mansion-bonus"></dd></div>
-      <div class="r-total-row"><dt data-i18n="results.total"></dt><dd class="r-total"></dd></div>
+      <div><dt>Stains Washed</dt><dd class="r-stains"></dd></div>
+      <div><dt>Dust &amp; Cobwebs Hoovered</dt><dd class="r-dust"></dd></div>
+      <div><dt>Trash &amp; Little Fixes</dt><dd class="r-trash-fix"></dd></div>
+      <div><dt>Bubbles Popped</dt><dd class="r-popped"></dd></div>
+      <div><dt>Desk &amp; Room Items Organized</dt><dd class="r-organized"></dd></div>
+      <div><dt>Total Time</dt><dd class="r-time"></dd></div>
+      <div class="r-total-row"><dt>Total Score</dt><dd class="r-total"></dd></div>
     </dl>
-    <pre class="training-log-pre is-hidden"></pre>
     <div class="results-save">
-      <input data-nav class="results-name" type="text" maxlength="16" autocomplete="off" spellcheck="false" data-i18n-placeholder="results.name">
-      <button data-nav class="btn btn-small" data-action="save-score"><span data-i18n="results.save"></span></button>
-      <span class="results-saved" data-i18n="results.saved"></span>
+      <input data-nav class="results-name" type="text" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Your Name">
+      <button data-nav class="btn btn-small" data-action="save-score"><span>Save Score</span></button>
+      <span class="results-saved">Saved!</span>
       <span class="results-rank"></span>
     </div>
     <nav class="menu menu-row">
-      <button data-nav class="btn btn-small" data-action="toggle-log"><span data-i18n="results.exportLog"></span></button>
-      <button data-nav class="btn btn-primary" data-action="restart"><span data-i18n="results.retry"></span></button>
-      <button data-nav class="btn" data-action="quit"><span data-i18n="results.title"></span></button>
+      <button data-nav class="btn btn-primary" data-action="restart"><span>Clean Again</span></button>
+      <button data-nav class="btn" data-action="quit"><span>Title</span></button>
     </nav>
   </div>
 </section>`

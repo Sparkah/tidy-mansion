@@ -1,7 +1,7 @@
 import { CONFIG, DEFAULT_CONFIG } from './config'
 
 type Mode = 'LIVE' | 'NEXT_ACTION' | 'NEXT_RUN'
-type Boundary = 'task' | 'run'
+type Boundary = 'sense' | 'run'
 type Control = {
   id: string
   type: 'number'
@@ -32,15 +32,21 @@ function number<S extends keyof typeof CONFIG>(
 ): void {
   const values = CONFIG[section] as Record<string, number>
   const defaults = DEFAULT_CONFIG[section] as Record<string, number>
+  const categoryMap: Record<string, string> = {
+    player: 'First-Person',
+    tools: 'Cleaning Tools',
+    camera: 'Camera',
+    run: 'Run',
+  }
   bindings.push({
     control: Object.freeze({
       id: `${section}.${key}`,
       type: 'number',
-      category: section === 'robot' ? 'Helper Robot' : section === 'camera' ? 'Camera' : 'Run',
+      category: categoryMap[section] ?? 'Gameplay',
       label,
       description:
-        boundary === 'task'
-          ? 'Applies when the helper robot starts its next tidy task.'
+        boundary === 'sense'
+          ? 'Applies on the next Dirt Sense scan.'
           : boundary === 'run'
             ? 'Applies when a new game starts.'
             : 'Updates this preview immediately.',
@@ -60,13 +66,12 @@ function number<S extends keyof typeof CONFIG>(
   })
 }
 
-number('robot', 'walkSpeed', 'Robot walk speed', 1.0, 6.0, 0.1, 'm/s')
-number('robot', 'scanSeconds', 'Robot scan duration', 0.2, 2.5, 0.05, 's', 'task')
-number('robot', 'thinkCooldown', 'Robot pause between tasks', 0.2, 3.0, 0.1, 's', 'task')
-number('camera', 'fov', 'Field of view', 34, 70, 1, '°')
-number('camera', 'distanceScale', 'Camera distance', 0.7, 1.5, 0.05, '×')
-number('camera', 'follow', 'Camera smoothness', 2, 16, 1, '')
-number('run', 'parSeconds', 'Par time budget', 60, 420, 10, 's', 'run')
+number('player', 'walkSpeed', 'Walk speed', 2.0, 7.5, 0.1, 'm/s')
+number('tools', 'scrubPower', 'Wipes scrub speed', 0.5, 2.5, 0.1, '×')
+number('tools', 'hooverPower', 'Hoover suction speed', 0.5, 2.5, 0.1, '×')
+number('tools', 'senseDuration', 'Dirt Sense duration', 1.5, 8.0, 0.5, 's', 'sense')
+number('camera', 'fov', 'Field of view', 54, 88, 1, '°')
+number('run', 'parSeconds', 'Par time budget', 90, 420, 10, 's', 'run')
 
 const byId = new Map(bindings.map(binding => [binding.control.id, binding]))
 let requested = Object.fromEntries(bindings.map(({ control }) => [control.id, control.default]))

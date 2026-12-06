@@ -1,0 +1,14 @@
+{
+  "name": "tidymansion-coop-server",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "start": "node authoritative_server.mjs",
+    "test": "node test.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "packageManager": "pnpm@10.18.0"
+}

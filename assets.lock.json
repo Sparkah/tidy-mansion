@@ -5,6 +5,10 @@
       "name": "Branding & Share Art",
       "order": 40
     },
+    "cleaning-foley": {
+      "name": "Mirelo Cleaning & Room Foley",
+      "order": 28
+    },
     "feedback-sfx": {
       "name": "Feedback & UI Chimes",
       "order": 30
@@ -16,10 +20,193 @@
     "household-props": {
       "name": "Household Props",
       "order": 20
+    },
+    "mansion-soundtrack": {
+      "name": "Mirelo Mansion Soundtrack",
+      "order": 35
+    },
+    "tactile-pop-sfx": {
+      "name": "Tactile Pop-It & Bubble Wrap SFX",
+      "order": 25
     }
   },
   "bundles": {},
   "assets": {
+    "assets/audio/mirelo/bgm_cozy_mansion.mp3": {
+      "path": "/manus-storage/public/game/sha256/88c47037da8bc3a9f66f31eb5d1939d90c41908e334ea32ff93984f6b4a7c05b.mp3",
+      "sha256": "sha256:88c47037da8bc3a9f66f31eb5d1939d90c41908e334ea32ff93984f6b4a7c05b",
+      "size": 355309,
+      "assetType": "audio",
+      "groupId": "mansion-soundtrack"
+    },
+    "assets/audio/mirelo/clean_chime_0.mp3": {
+      "path": "/manus-storage/public/game/sha256/fa29f96259b1dac498d671a2a93dab71c4d2ac67d2e791e21188b319c1b1b47d.mp3",
+      "sha256": "sha256:fa29f96259b1dac498d671a2a93dab71c4d2ac67d2e791e21188b319c1b1b47d",
+      "size": 20106,
+      "assetType": "audio",
+      "groupId": "cleaning-foley"
+    },
+    "assets/audio/mirelo/door_0.mp3": {
+      "path": "/manus-storage/public/game/sha256/e4321ce87f5ab560915c7c21bca53466f0a020d5da10def25357ec16e46804a4.mp3",
+      "sha256": "sha256:e4321ce87f5ab560915c7c21bca53466f0a020d5da10def25357ec16e46804a4",
+      "size": 35988,
+      "assetType": "audio",
+      "groupId": "cleaning-foley"
+    },
+    "assets/audio/mirelo/fix_0.mp3": {
+      "path": "/manus-storage/public/game/sha256/f999edb27b5169414abbb9c5477be6195b73e6a4e696a76755d6e858c52bd771.mp3",
+      "sha256": "sha256:f999edb27b5169414abbb9c5477be6195b73e6a4e696a76755d6e858c52bd771",
+      "size": 15508,
+      "assetType": "audio",
+      "groupId": "cleaning-foley"
+    },
+    "assets/audio/mirelo/fix_1.mp3": {
+      "path": "/manus-storage/public/game/sha256/d41d7203f1ff3adc43d2604e9adcbc2f3ca4ce7d8d13377a87fb48a6ee177b48.mp3",
+      "sha256": "sha256:d41d7203f1ff3adc43d2604e9adcbc2f3ca4ce7d8d13377a87fb48a6ee177b48",
+      "size": 15508,
+      "assetType": "audio",
+      "groupId": "cleaning-foley"
+    },
+    "assets/audio/mirelo/hoover_loop.wav": {
+      "path": "/manus-storage/public/game/sha256/d97e25d60f47cdce276c6a75dc153a3a26905969e6bc587f10076686016cf726.wav",
+      "sha256": "sha256:d97e25d60f47cdce276c6a75dc153a3a26905969e6bc587f10076686016cf726",
+      "size": 192898,
+      "assetType": "audio",
+      "groupId": "cleaning-foley"
+    },
+    "assets/audio/mirelo/pickup_0.mp3": {
+      "path": "/manus-storage/public/game/sha256/b94ec4b45f20c932562fcf109826b0a91321d1131783bee792d0fea56bf6b1d0.mp3",
+      "sha256": "sha256:b94ec4b45f20c932562fcf109826b0a91321d1131783bee792d0fea56bf6b1d0",
+      "size": 12164,
+      "assetType": "audio",
+      "groupId": "cleaning-foley"
+    },
+    "assets/audio/mirelo/place_0.mp3": {
+      "path": "/manus-storage/public/game/sha256/05f99bdb7865c090866b2b9cd91fcf8c94fd6a64c5588fac8cd24c1f692816fa.mp3",
+      "sha256": "sha256:05f99bdb7865c090866b2b9cd91fcf8c94fd6a64c5588fac8cd24c1f692816fa",
+      "size": 15508,
+      "assetType": "audio",
+      "groupId": "cleaning-foley"
+    },
+    "assets/audio/mirelo/pop_all_done_0.mp3": {
+      "path": "/manus-storage/public/game/sha256/4db8934a8ccaabd88d7cb48df02a9091f376bde29f7661f92d6edea7177e0207.mp3",
+      "sha256": "sha256:4db8934a8ccaabd88d7cb48df02a9091f376bde29f7661f92d6edea7177e0207",
+      "size": 20106,
+      "assetType": "audio",
+      "groupId": "tactile-pop-sfx"
+    },
+    "assets/audio/mirelo/pop_silicone_0.mp3": {
+      "path": "/manus-storage/public/game/sha256/9f5d7cbfc38a912223fa22076bbdcd0f292c7872cfef7ce0b5937797beccb431.mp3",
+      "sha256": "sha256:9f5d7cbfc38a912223fa22076bbdcd0f292c7872cfef7ce0b5937797beccb431",
+      "size": 13418,
+      "assetType": "audio",
+      "groupId": "tactile-pop-sfx"
+    },
+    "assets/audio/mirelo/pop_silicone_1.mp3": {
+      "path": "/manus-storage/public/game/sha256/8e34d472cca3478406b4f3c963908db81f9854c980cda97b645d1471e25198b8.mp3",
+      "sha256": "sha256:8e34d472cca3478406b4f3c963908db81f9854c980cda97b645d1471e25198b8",
+      "size": 13836,
+      "assetType": "audio",
+      "groupId": "tactile-pop-sfx"
+    },
+    "assets/audio/mirelo/pop_silicone_2.mp3": {
+      "path": "/manus-storage/public/game/sha256/b5bda245bb1fba0f4ea148146c70af1752ade83e951572111b1f02f9ef0f7efc.mp3",
+      "sha256": "sha256:b5bda245bb1fba0f4ea148146c70af1752ade83e951572111b1f02f9ef0f7efc",
+      "size": 8403,
+      "assetType": "audio",
+      "groupId": "tactile-pop-sfx"
+    },
+    "assets/audio/mirelo/pop_wrap_0.mp3": {
+      "path": "/manus-storage/public/game/sha256/bed356b917e6f0163866ec849ca1eb8528b3dc07d5e6c7b5eb824fd26592ca0d.mp3",
+      "sha256": "sha256:bed356b917e6f0163866ec849ca1eb8528b3dc07d5e6c7b5eb824fd26592ca0d",
+      "size": 13836,
+      "assetType": "audio",
+      "groupId": "tactile-pop-sfx"
+    },
+    "assets/audio/mirelo/pop_wrap_1.mp3": {
+      "path": "/manus-storage/public/game/sha256/5197d09da4a27d40147ab7533513cb8a6c008c1b1b6662640a362d54fcf82c43.mp3",
+      "sha256": "sha256:5197d09da4a27d40147ab7533513cb8a6c008c1b1b6662640a362d54fcf82c43",
+      "size": 13836,
+      "assetType": "audio",
+      "groupId": "tactile-pop-sfx"
+    },
+    "assets/audio/mirelo/pop_wrap_2.mp3": {
+      "path": "/manus-storage/public/game/sha256/38ba2fc81fb09dc5c5337b913598d743873d0d025011a27d8ff9af3446ee0318.mp3",
+      "sha256": "sha256:38ba2fc81fb09dc5c5337b913598d743873d0d025011a27d8ff9af3446ee0318",
+      "size": 13836,
+      "assetType": "audio",
+      "groupId": "tactile-pop-sfx"
+    },
+    "assets/audio/mirelo/scrub_0.mp3": {
+      "path": "/manus-storage/public/game/sha256/2aa47dffa71d6c72bb56d484b3415e99408cf39b273c06d95f3bd7828d709f19.mp3",
+      "sha256": "sha256:2aa47dffa71d6c72bb56d484b3415e99408cf39b273c06d95f3bd7828d709f19",
+      "size": 20106,
+      "assetType": "audio",
+      "groupId": "cleaning-foley"
+    },
+    "assets/audio/mirelo/scrub_1.mp3": {
+      "path": "/manus-storage/public/game/sha256/094580764eaaac9fb429e07ff0e7bf457332f01ab3a69570605b3d9dbbdbc4a7.mp3",
+      "sha256": "sha256:094580764eaaac9fb429e07ff0e7bf457332f01ab3a69570605b3d9dbbdbc4a7",
+      "size": 20106,
+      "assetType": "audio",
+      "groupId": "cleaning-foley"
+    },
+    "assets/audio/mirelo/sense_0.mp3": {
+      "path": "/manus-storage/public/game/sha256/11b85bceac57250dca99b6c64eef588a3277c01d2f0ae2da29928d0f37451c90.mp3",
+      "sha256": "sha256:11b85bceac57250dca99b6c64eef588a3277c01d2f0ae2da29928d0f37451c90",
+      "size": 21777,
+      "assetType": "audio",
+      "groupId": "cleaning-foley"
+    },
+    "assets/audio/mirelo/spray_0.mp3": {
+      "path": "/manus-storage/public/game/sha256/de426f640e95706e574c16967ea72e9d005874052918e7081de23303827c6b37.mp3",
+      "sha256": "sha256:de426f640e95706e574c16967ea72e9d005874052918e7081de23303827c6b37",
+      "size": 7567,
+      "assetType": "audio",
+      "groupId": "cleaning-foley"
+    },
+    "assets/audio/mirelo/spray_1.mp3": {
+      "path": "/manus-storage/public/game/sha256/90007b19964afa60887a8fd081ba498f6e7fd85fd034c225056e7e961f3f7abe.mp3",
+      "sha256": "sha256:90007b19964afa60887a8fd081ba498f6e7fd85fd034c225056e7e961f3f7abe",
+      "size": 14672,
+      "assetType": "audio",
+      "groupId": "cleaning-foley"
+    },
+    "assets/audio/mirelo/suck_0.mp3": {
+      "path": "/manus-storage/public/game/sha256/312e2b874755aa43516a4a57d996bb0dd73e78155ef5f39d2cb5e6608cee0c9b.mp3",
+      "sha256": "sha256:312e2b874755aa43516a4a57d996bb0dd73e78155ef5f39d2cb5e6608cee0c9b",
+      "size": 24285,
+      "assetType": "audio",
+      "groupId": "cleaning-foley"
+    },
+    "assets/audio/mirelo/trash_0.mp3": {
+      "path": "/manus-storage/public/game/sha256/3e8afca4b4ad507a748de5d5d631f6344a1adc28aaeff10eb3a333d7f5ec615a.mp3",
+      "sha256": "sha256:3e8afca4b4ad507a748de5d5d631f6344a1adc28aaeff10eb3a333d7f5ec615a",
+      "size": 17180,
+      "assetType": "audio",
+      "groupId": "cleaning-foley"
+    },
+    "assets/audio/mirelo/ui_click_0.mp3": {
+      "path": "/manus-storage/public/game/sha256/fd449ae3f4908de798ada7c8c6aaa1f9442a0380f58ba5e040e5e964a8a9afbd.mp3",
+      "sha256": "sha256:fd449ae3f4908de798ada7c8c6aaa1f9442a0380f58ba5e040e5e964a8a9afbd",
+      "size": 7149,
+      "assetType": "audio",
+      "groupId": "cleaning-foley"
+    },
+    "assets/audio/mirelo/win_0.mp3": {
+      "path": "/manus-storage/public/game/sha256/b4d9cef3aecd087053bc235f4aac5296047ab87ebfc23a623e8d5eb7d4e9e71b.mp3",
+      "sha256": "sha256:b4d9cef3aecd087053bc235f4aac5296047ab87ebfc23a623e8d5eb7d4e9e71b",
+      "size": 48945,
+      "assetType": "audio",
+      "groupId": "cleaning-foley"
+    },
+    "assets/audio/mirelo/wrong_0.mp3": {
+      "path": "/manus-storage/public/game/sha256/44d0c8ae3fbb8e7b2db864a2441d873dd83ea759d24996526fd73618072480b8.mp3",
+      "sha256": "sha256:44d0c8ae3fbb8e7b2db864a2441d873dd83ea759d24996526fd73618072480b8",
+      "size": 12164,
+      "assetType": "audio",
+      "groupId": "cleaning-foley"
+    },
     "assets/audio/sfxmint-feedback-success/feedback-success-01.wav": {
       "path": "/manus-storage/public/game/sha256/fdbd1dd500b16c5f90294c72d427f28b468e1f48b0bbb70c2151b68538f83c63.wav",
       "sha256": "sha256:fdbd1dd500b16c5f90294c72d427f28b468e1f48b0bbb70c2151b68538f83c63",

@@ -9,11 +9,14 @@
     "preview": "vite preview --config scripts/manus-game-assets/vite.config.mjs --port 4173 --strictPort",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "dev:server": "pnpm --dir server start",
+    "test:server": "pnpm --dir server test",
     "smoke": "node scripts/smoke.mjs",
     "manus:build-source": "tsc --noEmit && vite build && node scripts/check-size.mjs"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",
+    "@mediapipe/tasks-vision": "^1.3.0",
     "three": "^0.186.1"
   },
   "devDependencies": {

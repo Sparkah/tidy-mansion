@@ -1,106 +1,98 @@
 import { describe, expect, it } from 'vitest'
 import { CONFIG } from '../src/game/config'
-import { ALL_CATEGORIES, ROOMS } from '../src/game/rooms'
-import {
-  advanceToNextRoom,
-  createRun,
-  formatClock,
-  recordMistake,
-  recordPlacement,
-  stars,
-  tick,
-  tidyPercent,
-} from '../src/game/rules'
+import { ALL_CATEGORIES, CATEGORY_META, getRoomTaskTotal, ROOMS } from '../src/game/rooms'
+import { formatClock, MansionRules } from '../src/game/rules'
 
-describe('Tidy Mansion rules', () => {
-  it('teaches Pip on the first player placement of a category and rewards combo points', () => {
-    let s = createRun(0)
-    const first = recordPlacement(s, 'r1-book-1', 'book', 'player')
-    expect(first.taughtNewRule).toBe(true)
-    expect(first.points).toBe(CONFIG.score.placeItem + CONFIG.score.teachBonus)
-    expect(first.state.learnedRules).toEqual(['book'])
-    expect(first.state.combo).toBe(1)
+describe('Tidy Mansion 2.0 rules', () => {
+  it('tracks all 5 cleaning categories and awards combo points', () => {
+    const r = new MansionRules()
+    expect(r.roomIndex).toBe(0)
+    expect(r.roomTotalCount).toBe(getRoomTaskTotal(ROOMS[0]))
+    expect(r.roomPercent).toBe(0)
 
-    // Second placement within combo window does not re-teach, but doubles base points
-    const second = recordPlacement(first.state, 'r1-book-2', 'book', 'robot')
-    expect(second.taughtNewRule).toBe(false)
-    expect(second.points).toBe(CONFIG.score.robotAssist * 2)
-    expect(second.state.robotPlacements).toBe(1)
-    expect(second.state.playerPlacements).toBe(1)
-    expect(second.state.trainingLog).toHaveLength(2)
+    const s1 = r.recordStainCleaned()
+    expect(s1.points).toBe(CONFIG.score.cleanStain)
+    expect(s1.combo).toBe(1)
 
-    // Combo expires after comboWindow
-    s = tick(second.state, CONFIG.score.comboWindow + 0.2)
-    expect(s.combo).toBe(0)
-    const third = recordPlacement(s, 'r1-mug-1', 'mug', 'player')
-    expect(third.taughtNewRule).toBe(true)
-    expect(third.state.combo).toBe(1)
+    const d1 = r.recordDustVacuumed()
+    expect(d1.combo).toBe(2)
+    expect(d1.points).toBe(Math.round(CONFIG.score.vacuumDust * 1.2))
+
+    const t1 = r.recordTrashBagged()
+    expect(t1.combo).toBe(3)
+
+    const f1 = r.recordFixCompleted()
+    expect(f1.combo).toBe(4)
+
+    // Combo resets after comboWindow expires
+    r.step(CONFIG.score.comboWindow + 0.5)
+    expect(r.combo).toBe(0)
   })
 
-  it('records mistakes by resetting combo without ending the cozy run', () => {
-    let s = createRun(0)
-    s = recordPlacement(s, 'r1-book-1', 'book', 'player').state
-    expect(s.combo).toBe(1)
-    s = recordMistake(s)
-    expect(s.mistakes).toBe(1)
-    expect(s.combo).toBe(0)
-    expect(s.phase).toBe('playing')
+  it('awards a first-time organizing bonus per everyday category and remembers habits across rooms', () => {
+    const r = new MansionRules()
+    const wrong = r.placeItem('book', 'desk')
+    expect(wrong.ok).toBe(false)
+    expect(r.categoriesOrganizedCount).toBe(0)
+
+    const first = r.placeItem('book', 'bookshelf')
+    expect(first.ok).toBe(true)
+    expect(first.firstTimeCategory).toBe(true)
+    expect(first.points).toBe(CONFIG.score.placeItem + CONFIG.score.firstCategoryBonus)
+    expect(r.hasOrganizedCategory('book')).toBe(true)
+
+    const second = r.placeItem('book', 'bookshelf')
+    expect(second.ok).toBe(true)
+    expect(second.firstTimeCategory).toBe(false)
+    expect(r.itemsTidiedTotal).toBe(2)
   })
 
-  it('unlocks bigger mansion rooms sequentially and carries over Pip learned rules', () => {
-    let s = createRun(0)
-    expect(s.roomTotal).toBe(ROOMS[0].items.length)
-    expect(tidyPercent(s)).toBe(0)
+  it('unlocks all 3 mansion rooms sequentially from Cozy Study to Grand Mansion Hall', () => {
+    const r = new MansionRules()
 
-    // Tidy all items in Room 1 (Cozy Study Nook)
-    for (const item of ROOMS[0].items) {
-      const out = recordPlacement(s, item.id, item.category, 'player')
-      s = out.state
-    }
-    expect(s.phase).toBe('room_complete')
-    expect(tidyPercent(s)).toBe(100)
-    const rulesAfterRoom1 = [...s.learnedRules]
-    expect(rulesAfterRoom1.length).toBe(4)
+    for (let idx = 0; idx < ROOMS.length; idx += 1) {
+      if (idx > 0) r.startRoom(idx)
+      const room = ROOMS[idx]
+      expect(r.isRoomClean).toBe(false)
 
-    // Advance into Room 2 (Sunlit Living Parlor)
-    s = advanceToNextRoom(s)
-    expect(s.phase).toBe('playing')
-    expect(s.roomIndex).toBe(1)
-    expect(s.roomTidied).toBe(0)
-    expect(s.roomTotal).toBe(ROOMS[1].items.length)
-    expect(s.learnedRules).toEqual(rulesAfterRoom1)
-
-    // Clear Room 2
-    for (const item of ROOMS[1].items) {
-      s = recordPlacement(s, item.id, item.category, 'player').state
-    }
-    expect(s.phase).toBe('room_complete')
-    expect(s.learnedRules.length).toBe(7)
-
-    // Advance into Room 3 (Grand Mansion Hall) and win
-    s = advanceToNextRoom(s)
-    expect(s.roomIndex).toBe(2)
-    for (const item of ROOMS[2].items) {
-      s = recordPlacement(s, item.id, item.category, 'player').state
-    }
-    expect(s.phase).toBe('won')
-    expect(s.learnedRules.length).toBe(ALL_CATEGORIES.length)
-    expect(s.mansionBonus).toBe(CONFIG.run.mansionBonus)
-    expect(stars(s)).toBe(3)
-  })
-
-  it('scales star ratings by mistakes and par time', () => {
-    let s = createRun(0)
-    for (let r = 0; r < ROOMS.length; r += 1) {
-      if (r > 0) s = advanceToNextRoom(s)
-      for (const item of ROOMS[r].items) {
-        s = recordPlacement(s, item.id, item.category, 'player').state
+      for (const _s of room.stains) r.recordStainCleaned()
+      for (const _d of room.dusts) r.recordDustVacuumed()
+      for (const _t of room.trash) r.recordTrashBagged()
+      for (const _f of room.fixes) r.recordFixCompleted()
+      for (const _pop of room.poppables) {
+        for (let b = 0; b < 9; b += 1) r.recordBubblePopped()
+        r.recordPoppableFinished()
       }
+      for (const p of room.clutter) {
+        const res = r.placeItem(p.category, CATEGORY_META[p.category].zone)
+        expect(res.ok).toBe(true)
+      }
+
+      expect(r.isRoomClean).toBe(true)
+      expect(r.roomPercent).toBe(100)
+      expect(r.roomsCleared).toBe(idx + 1)
     }
-    expect(stars(s)).toBe(3)
-    expect(stars({ ...s, mistakes: 4 })).toBe(2)
-    expect(stars({ ...s, mistakes: 9 })).toBe(1)
-    expect(stars({ ...s, elapsed: CONFIG.run.parSeconds + 15 })).toBe(2)
+
+    expect(r.mansionCompleted).toBe(true)
+    expect(r.bubblesPoppedTotal).toBe(ROOMS.reduce((sum, rm) => sum + rm.poppables.length * 9, 0))
+    expect(r.poppablesFinishedTotal).toBe(ROOMS.reduce((sum, rm) => sum + rm.poppables.length, 0))
+    expect(r.categoriesOrganizedCount).toBe(ALL_CATEGORIES.length)
+    expect(r.computeStars()).toBe(3)
+  })
+
+  it('syncs accurately from an authoritative co-op snapshot', () => {
+    const r = new MansionRules()
+    r.syncFromCoopSnapshot(
+      1,
+      { stainsDone: 2, dustDone: 3, trashDone: 1, fixesDone: 1, propsDone: 2, poppablesDone: 1 },
+      ['book', 'mug', 'cushion'],
+      1850,
+    )
+    expect(r.roomIndex).toBe(1)
+    expect(r.counts.stainsDone).toBe(2)
+    expect(r.counts.poppablesDone).toBe(1)
+    expect(r.hasOrganizedCategory('cushion')).toBe(true)
+    expect(r.score).toBe(1850)
   })
 
   it('formats elapsed clocks cleanly', () => {

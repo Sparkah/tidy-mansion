@@ -1,55 +1,79 @@
 import * as THREE from 'three'
 import type { Audio } from '../engine/audio'
+import { HandController, type HandControlMode, type HandFrameState } from '../engine/handControls'
 import type { Input } from '../engine/input'
 import type { Renderer } from '../engine/renderer'
 import type { Quality } from '../engine/save'
 import type { ModelKey, StagedAssetPool } from './assetManifest'
-import { RoomCamera } from './camera'
+import { FirstPersonCamera } from './camera'
 import { CONFIG } from './config'
 import { Effects } from './fx'
-import { HelperRobot } from './robot'
-import { buildRoom, type BuiltRoom, type BuiltZone } from './roomBuilder'
-import { CATEGORIES, ROOMS, type ClutterItemDef, type ItemCategory } from './rooms'
+import type { BuiltPoppable } from './poppable'
+import { buildRoom, type BuiltDust, type BuiltRoom, type BuiltZone } from './roomBuilder'
 import {
-  advanceToNextRoom,
-  createRun,
-  recordMistake,
-  recordPlacement,
-  tick,
-  type RunState,
-} from './rules'
+  CATEGORY_META,
+  getFloorSurfaceY,
+  getRoomColliders,
+  ROOMS,
+  type CleaningTool,
+  type ClutterSpawn,
+  type ItemCategory,
+  type ZoneId,
+} from './rooms'
+import { MansionRules, type ScoreSummary, type TaskCounts } from './rules'
 import { tuning } from './tuning'
+import { ToolViewmodel } from './viewmodel'
 
 export type Mode = 'attract' | 'playing' | 'paused' | 'ended'
 
+export type TargetPrompt = {
+  title: string
+  action: string
+  progress: number | null
+  progressLabel?: string
+  wrongTool: boolean
+  suggestedTool?: CleaningTool
+}
+
 export type HudSnapshot = {
-  run: RunState
+  mode: Mode
+  roomIndex: number
+  totalRooms: number
   roomName: string
   roomSizeLabel: string
-  roomSubtitle: string
+  roomBadge: string
   nextRoomName: string | null
+  roomPercent: number
+  counts: TaskCounts
+  score: number
+  combo: number
+  comboTimer: number
+  elapsed: number
+  activeTool: CleaningTool
   heldLabel: string | null
   heldCategory: ItemCategory | null
-  hoverHint: string | null
-  tutorialMessage: string | null
-  robotAssistEnabled: boolean
-  robotBubble: string
-  robotScreenPos: { x: number; y: number } | null
+  targetPrompt: TargetPrompt | null
+  tipText: string | null
+  senseCooldown: number
+  senseActive: boolean
+  pointerLocked: boolean
+  organizedCategories: ItemCategory[]
   doorUnlocked: boolean
+  hand: HandFrameState
 }
 
 export type GameHooks = {
   popup(text: string, screen: { x: number; y: number }, kind: 'score' | 'teach' | 'robot' | 'wrong'): void
   banner(text: string): void
-  roomCleared(run: RunState, currentRoomName: string, nextRoomName: string): void
+  roomCleared(summary: ScoreSummary, currentRoomName: string, nextRoomName: string): void
   tutorialDone(): void
-  end(run: RunState): void
+  end(summary: ScoreSummary, rules: MansionRules): void
 }
 
-type ItemVisualState = 'floor' | 'player_held' | 'robot_carried' | 'arcing' | 'tidied'
+type ItemVisualState = 'floor' | 'player_held' | 'arcing' | 'settling' | 'dropping' | 'tidied'
 
 type SceneItem = {
-  def: ClutterItemDef
+  def: ClutterSpawn
   root: THREE.Group
   visual: THREE.Object3D
   ringMesh: THREE.Mesh
@@ -60,50 +84,69 @@ type SceneItem = {
   arcStart: THREE.Vector3
   arcEnd: THREE.Vector3
   arcT: number
+  arcStartRotY: number
   arcTargetRotY: number
-  assignedZoneId: string | null
+  arcHeight: number
+  settleT: number
+  pickupT: number
+  pickupStartPos: THREE.Vector3
+  assignedZoneId: ZoneId | null
 }
 
+type LookTarget =
+  | { kind: 'stain'; id: string; point: THREE.Vector3; uv: THREE.Vector2; dist: number }
+  | { kind: 'dust'; id: string; point: THREE.Vector3; dist: number }
+  | { kind: 'trash'; id: string; point: THREE.Vector3; dist: number }
+  | { kind: 'fix'; id: string; point: THREE.Vector3; dist: number }
+  | { kind: 'bubble'; popId: string; bubbleIndex: number; point: THREE.Vector3; dist: number }
+  | { kind: 'poppable'; popId: string; point: THREE.Vector3; dist: number }
+  | { kind: 'item'; id: string; point: THREE.Vector3; dist: number }
+  | { kind: 'zone'; id: ZoneId; point: THREE.Vector3; dist: number }
+  | { kind: 'door'; point: THREE.Vector3; dist: number }
+
+const TOOLS_ORDER: readonly CleaningTool[] = ['wipes', 'hoover', 'trash', 'hands']
+
 /**
- * Tidy Mansion 3D scene controller.
- * Manages cozy sunlit mansion rooms, raycast pick-up & place interactions, Pip the animated
- * virtual helper robot, learning demonstrations, and seamless small-to-big room progression.
+ * Tidy Mansion — First-Person Tactile Cleaning, Desk Gamification, Mirelo Foley & Optional Webcam Hand Controls.
  */
 export class Game {
   mode: Mode = 'attract'
-  run: RunState = createRun(0)
+  readonly rules = new MansionRules()
   reducedMotion = false
-  robotAssistEnabled = true
+  activeTool: CleaningTool = 'wipes'
 
   readonly scene = new THREE.Scene()
-  readonly cam = new RoomCamera()
-  readonly robot = new HelperRobot()
+  readonly cam = new FirstPersonCamera()
+  readonly viewmodel = new ToolViewmodel()
+  readonly hands = new HandController()
 
   private readonly fx = new Effects()
-  private readonly sun: THREE.DirectionalLight
   private readonly hemi: THREE.HemisphereLight
-  private readonly fill: THREE.DirectionalLight
+  private readonly sun: THREE.DirectionalLight
   private readonly raycaster = new THREE.Raycaster()
-  private readonly ndc = new THREE.Vector2()
+  private readonly aimNdc = new THREE.Vector2(0, 0)
 
   private builtRoom?: BuiltRoom
   private items: SceneItem[] = []
   private itemsGroup = new THREE.Group()
   private heldItemId: string | null = null
-  private hoveredItemId: string | null = null
-  private hoveredZoneId: string | null = null
-  private hoveredDoor = false
+  private heldPoppableId: string | null = null
+  private lookTarget: LookTarget | null = null
 
   private time = 0
   private doorOpenProgress = 0
-  private isDraggingOrbit = false
-  private pointerDownPos = { x: 0, y: 0 }
-  private lastPointerPos = { x: 0, y: 0 }
-  private pointerDragged = false
-  private pointerButton = 0
+  private senseTimer = 0
+  private senseCooldown = 0
+  private lmbHeld = false
+  private draggingLook = false
+  private lastDragPos = { x: 0, y: 0 }
+  private crouchHeld = false
+  private spraySoundCooldown = 0
+  private popSweepCooldown = 0
+  private loadingNextRoom = false
   private sensitivity = 1
   private invertY = false
-  private loadingNextRoom = false
+  private roomCompleteNotified = -1
 
   constructor(
     private readonly renderer: Renderer,
@@ -112,36 +155,35 @@ export class Game {
     private readonly pool: StagedAssetPool,
     private readonly hooks: GameHooks,
   ) {
-    this.scene.background = new THREE.Color('#282032')
-
-    this.hemi = new THREE.HemisphereLight('#fff4e0', '#4a3748', 0.95)
-    this.sun = new THREE.DirectionalLight('#ffebc8', 1.85)
-    this.sun.position.set(8.5, 13.5, 7.0)
+    this.scene.background = new THREE.Color('#2d2433')
+    this.hemi = new THREE.HemisphereLight('#fff5e6', '#5c463c', 1.05)
+    this.sun = new THREE.DirectionalLight('#ffedd1', 1.45)
+    this.sun.position.set(5, 11, 5)
     this.sun.castShadow = true
     this.sun.shadow.mapSize.set(renderer.shadowMapSize, renderer.shadowMapSize)
-    this.sun.shadow.camera.near = 1
-    this.sun.shadow.camera.far = 40
-    const d = 11
+    this.sun.shadow.camera.near = 0.5
+    this.sun.shadow.camera.far = 36
+    const d = 10
     this.sun.shadow.camera.left = -d
     this.sun.shadow.camera.right = d
     this.sun.shadow.camera.top = d
     this.sun.shadow.camera.bottom = -d
     this.sun.shadow.bias = -0.0008
 
-    this.fill = new THREE.DirectionalLight('#a8c8e8', 0.45)
-    this.fill.position.set(-9, 6, -6)
+    // Mount first-person handheld tool rig directly onto the camera!
+    this.cam.camera.add(this.viewmodel.root)
+    this.scene.add(this.cam.camera, this.hemi, this.sun, this.itemsGroup, this.fx.mesh)
 
-    this.scene.add(this.hemi, this.sun, this.fill, this.itemsGroup, this.robot.root, this.fx.mesh)
-
-    const robotGltf = this.pool.models.get('helper_robot')
-    if (robotGltf) this.robot.attachModel(robotGltf)
-
-    this.loadRoomScene(0, true)
-    this.bindCanvasPointer()
+    this.loadRoomScene(0)
+    this.bindControls()
   }
 
   get camera(): THREE.PerspectiveCamera {
     return this.cam.camera
+  }
+
+  get isPointerLocked(): boolean {
+    return document.pointerLockElement === this.renderer.canvas
   }
 
   applyPointerSettings(sensitivity: number, invertY: boolean): void {
@@ -155,28 +197,77 @@ export class Game {
     this.sun.shadow.map?.dispose()
     this.sun.shadow.map = null
     this.sun.shadow.mapSize.set(size, size)
-    this.scene.traverse(obj => {
-      const material = (obj as THREE.Mesh).material
-      for (const m of Array.isArray(material) ? material : material ? [material] : []) m.needsUpdate = true
-    })
   }
 
-  start(): void {
+  // ─── Optional On-Device Webcam Hand Controls ───────────────────────────────
+
+  attachHandPreview(canvas: HTMLCanvasElement | null): void {
+    this.hands.attachPreviewCanvas(canvas)
+  }
+
+  async toggleHandControls(): Promise<boolean> {
+    if (this.hands.state.enabled) {
+      this.hands.disable()
+      this.audio.setHooverActive(false)
+      this.hooks.banner('Hand Cam off — WASD & Mouse active')
+      return false
+    }
+    this.input.unlockPointer()
+    const res = await this.hands.enable()
+    if (res.ok) {
+      this.audio.play('ui')
+      this.hooks.banner(this.handModeBanner(this.hands.mode))
+      return true
+    }
+    this.hooks.banner(res.error ?? 'Webcam unavailable — WASD & Mouse remain active!')
+    return false
+  }
+
+  setHandMode(mode: HandControlMode): void {
+    this.hands.setMode(mode)
+    this.audio.play('ui')
+    if (this.hands.state.enabled) {
+      if (mode === 'finger' || mode === 'hybrid') this.input.unlockPointer()
+      this.hooks.banner(this.handModeBanner(mode))
+    }
+  }
+
+  private handModeBanner(mode: HandControlMode): string {
+    switch (mode) {
+      case 'air':
+        return 'Hand Mode: Air-Clean — Wave Palm to Scrub · Fist Hoover · Pinch Pop · Peace Sense'
+      case 'finger':
+        return 'Hand Mode: Fingertip Pop — Point Finger directly at any bubble & Pinch/Poke!'
+      case 'hybrid':
+        return 'Hand Mode: Hybrid — Fingertip Aim + Wave Scrub + Fist Hoover + Pinch Pop!'
+    }
+  }
+
+  /** Start a fresh Solo Mansion run from Room 1 (Small Tutorial Study). */
+  startSolo(): void {
     tuning.activate('run')
-    this.run = { ...createRun(0), unranked: tuning.unranked }
+    this.rules.resetRun()
+    this.rules.unranked = tuning.unranked
+    this.roomCompleteNotified = -1
     this.mode = 'playing'
-    this.robotAssistEnabled = true
     this.heldItemId = null
-    this.hoveredItemId = null
-    this.hoveredZoneId = null
+    this.heldPoppableId = null
+    this.selectTool('wipes', false)
+    this.viewmodel.setHolding(false)
+    this.viewmodel.resetBag()
     this.fx.clear()
-    this.loadRoomScene(0, true)
+    this.loadRoomScene(0)
     this.input.endFrame()
     this.pool.prefetchLaterRooms()
   }
 
   pause(): void {
-    if (this.mode === 'playing') this.mode = 'paused'
+    if (this.mode !== 'playing') return
+    this.mode = 'paused'
+    this.lmbHeld = false
+    this.draggingLook = false
+    this.audio.setHooverActive(false)
+    this.input.unlockPointer()
   }
 
   resume(): void {
@@ -187,38 +278,59 @@ export class Game {
 
   toTitle(): void {
     this.mode = 'attract'
+    this.lmbHeld = false
+    this.draggingLook = false
     this.heldItemId = null
-    this.hoveredItemId = null
-    this.hoveredZoneId = null
-    this.loadRoomScene(0, false)
+    this.heldPoppableId = null
+    this.audio.setHooverActive(false)
+    this.viewmodel.setHolding(false)
+    this.input.unlockPointer()
+    this.viewmodel.root.visible = false
+    this.loadRoomScene(0)
   }
 
-  toggleRobotAssist(): boolean {
-    this.robotAssistEnabled = !this.robotAssistEnabled
-    if (!this.robotAssistEnabled && this.robot.state === 'walk_to_item') {
-      this.robot.cancelTask('Pausing assist! Just toggle me back on anytime.')
+  selectTool(tool: CleaningTool, playSound = true): void {
+    if (this.heldItemId && tool !== 'hands') {
+      this.dropHeldItem()
     }
-    this.audio.play('ui')
-    return this.robotAssistEnabled
+    if (this.heldPoppableId && tool !== 'hands') {
+      this.dropHeldPoppable()
+    }
+    this.activeTool = tool
+    this.viewmodel.setTool(tool)
+    if (tool !== 'hoover') this.audio.setHooverActive(false)
+    if (playSound) this.audio.play('ui')
   }
 
-  /** Advance from a completed room into the next bigger mansion room. */
-  async continueToNextRoom(): Promise<boolean> {
-    if (this.loadingNextRoom) return false
-    if (this.run.phase !== 'room_complete') return false
-    const nextIdx = this.run.roomIndex + 1
-    if (nextIdx >= ROOMS.length) return false
+  triggerSense(): void {
+    if (this.mode !== 'playing' || this.senseCooldown > 0) return
+    tuning.activate('sense')
+    this.senseTimer = CONFIG.tools.senseDuration
+    this.senseCooldown = CONFIG.tools.senseDuration + 1.5
+    this.audio.play('scan')
+    this.hooks.banner('Dirt Sense Active — Remaining tasks highlighted!')
+  }
 
+  async continueToNextRoom(): Promise<boolean> {
+    if (this.loadingNextRoom || !this.rules.isRoomClean || !this.rules.hasNextRoom) return false
+    return this.transitionToRoom(this.rules.roomIndex + 1)
+  }
+
+  private async transitionToRoom(nextIdx: number): Promise<boolean> {
+    if (this.loadingNextRoom || nextIdx < 0 || nextIdx >= ROOMS.length) return false
     this.loadingNextRoom = true
     try {
       await this.pool.loadStage(nextIdx)
-      this.run = advanceToNextRoom(this.run)
+      this.rules.startRoom(nextIdx)
+      this.roomCompleteNotified = -1
       this.heldItemId = null
-      this.hoveredItemId = null
-      this.hoveredZoneId = null
-      this.hoveredDoor = false
+      this.heldPoppableId = null
+      this.lmbHeld = false
+      this.audio.setHooverActive(false)
+      this.viewmodel.setHolding(false)
+      this.viewmodel.resetBag()
       this.fx.clear()
-      this.loadRoomScene(nextIdx, true)
+      this.loadRoomScene(nextIdx)
       this.audio.play('door')
       const room = ROOMS[nextIdx]
       this.hooks.banner(`Welcome to the ${room.name}!`)
@@ -229,7 +341,7 @@ export class Game {
     }
   }
 
-  private loadRoomScene(roomIndex: number, snapCam: boolean): void {
+  private loadRoomScene(roomIndex: number): void {
     if (this.builtRoom) {
       this.scene.remove(this.builtRoom.group)
       this.builtRoom.dispose()
@@ -242,31 +354,13 @@ export class Game {
     this.builtRoom = built
     this.scene.add(built.group)
     this.doorOpenProgress = 0
+    this.viewmodel.root.visible = this.mode === 'playing'
 
-    // Match room lighting & backdrop mood
-    this.scene.background = new THREE.Color(roomDef.palette.fog)
-    this.hemi.color.set(roomDef.palette.ambient)
-    this.sun.color.set(roomDef.palette.sun)
-    const shadowExtent = Math.max(roomDef.width, roomDef.depth) * 0.72 + 2
-    this.sun.shadow.camera.left = -shadowExtent
-    this.sun.shadow.camera.right = shadowExtent
-    this.sun.shadow.camera.top = shadowExtent
-    this.sun.shadow.camera.bottom = -shadowExtent
-    this.sun.shadow.camera.updateProjectionMatrix()
+    const colliders = getRoomColliders(roomDef)
+    this.cam.configureRoom(roomDef.width, roomDef.depth, roomDef.playerSpawn, roomDef.playerYaw, colliders)
 
-    this.cam.frameRoom(
-      roomDef.cameraTarget,
-      roomDef.cameraDistance,
-      roomDef.cameraYaw,
-      roomDef.cameraPitch,
-      snapCam,
-    )
-
-    this.robot.resetForRoom(roomDef.robotStart, this.run.learnedRules.length)
-
-    // Spawn all messy 3D items for this room
-    for (const itemDef of roomDef.items) {
-      this.spawnItem(itemDef)
+    for (const itemDef of roomDef.clutter) {
+      this.spawnItem(itemDef, roomDef)
     }
   }
 
@@ -274,13 +368,17 @@ export class Game {
     while (this.itemsGroup.children.length > 0) {
       this.itemsGroup.remove(this.itemsGroup.children[0])
     }
+    while (this.viewmodel.heldPropAnchor.children.length > 0) {
+      this.viewmodel.heldPropAnchor.remove(this.viewmodel.heldPropAnchor.children[0])
+    }
     this.items = []
   }
 
-  private spawnItem(def: ClutterItemDef): void {
-    const meta = CATEGORIES[def.category]
+  private spawnItem(def: ClutterSpawn, roomDef: (typeof ROOMS)[number]): void {
+    const meta = CATEGORY_META[def.category]
+    const floorY = getFloorSurfaceY(roomDef, def.pos[0], def.pos[2])
     const root = new THREE.Group()
-    root.position.set(def.pos[0], def.pos[1], def.pos[2])
+    root.position.set(def.pos[0], floorY, def.pos[2])
 
     let visual: THREE.Object3D
     const gltf = this.pool.models.get(meta.modelKey as ModelKey)
@@ -290,13 +388,11 @@ export class Game {
       const box = new THREE.Box3().setFromObject(visual)
       const size = box.getSize(new THREE.Vector3())
       const maxDim = Math.max(size.x, size.y, size.z, 0.01)
-      const scale = meta.targetSize / maxDim
-      visual.scale.setScalar(scale)
+      visual.scale.setScalar(meta.targetScale / maxDim)
       visual.updateMatrixWorld(true)
-      const scaledBox = new THREE.Box3().setFromObject(visual)
-      const center = scaledBox.getCenter(new THREE.Vector3())
-      visual.position.set(-center.x, -scaledBox.min.y, -center.z)
-      visual.rotation.y = def.rotY
+      const sb = new THREE.Box3().setFromObject(visual)
+      const center = sb.getCenter(new THREE.Vector3())
+      visual.position.set(-center.x, -sb.min.y, -center.z)
 
       visual.traverse(obj => {
         const mesh = obj as THREE.Mesh
@@ -304,53 +400,47 @@ export class Game {
         mesh.castShadow = true
         mesh.receiveShadow = true
         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
-        const clonedMats = mats.map(m => {
-          const copy = m.clone()
-          if ('roughness' in copy) {
-            const sm = copy as THREE.MeshStandardMaterial
-            sm.roughness = Math.max(0.62, sm.roughness)
+        for (const m of mats) {
+          if ('roughness' in m) {
+            const sm = m as THREE.MeshStandardMaterial
+            sm.roughness = Math.max(0.6, sm.roughness)
             sm.metalness = Math.min(0.22, sm.metalness)
-            if (def.tintHex && sm.color) sm.color.multiply(new THREE.Color(def.tintHex))
           }
-          return copy
-        })
-        mesh.material = Array.isArray(mesh.material) ? clonedMats : clonedMats[0]
+        }
       })
     } else {
-      // Fallback geometry if model isn't loaded yet
       const box = new THREE.Mesh(
-        new THREE.BoxGeometry(meta.targetSize * 0.8, meta.targetSize * 0.6, meta.targetSize * 0.8),
-        new THREE.MeshStandardMaterial({ color: meta.accentHex, roughness: 0.72 }),
+        new THREE.BoxGeometry(meta.targetScale * 0.8, meta.targetScale * 0.6, meta.targetScale * 0.8),
+        new THREE.MeshStandardMaterial({ color: meta.color, roughness: 0.72 }),
       )
-      box.position.y = meta.targetSize * 0.3
+      box.position.y = meta.targetScale * 0.3
       box.castShadow = true
       visual = box
     }
 
     const holder = new THREE.Group()
     holder.add(visual)
+    holder.rotation.y = def.rotY
     root.add(holder)
 
-    // Floor selection/highlight ring beneath messy item
     const ringMat = new THREE.MeshBasicMaterial({
       color: '#ffd666',
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.32,
       side: THREE.DoubleSide,
       depthWrite: false,
     })
-    const ringRadius = Math.max(0.26, meta.targetSize * 0.72)
+    const ringRadius = Math.max(0.24, meta.targetScale * 0.68)
     const ringMesh = new THREE.Mesh(new THREE.RingGeometry(ringRadius * 0.76, ringRadius, 24), ringMat)
     ringMesh.rotation.x = -Math.PI / 2
-    ringMesh.position.y = 0.032
+    ringMesh.position.y = 0.03
     root.add(ringMesh)
 
-    // Generous click hit sphere for crisp, joyful picking
     const hitMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(Math.max(0.42, meta.targetSize * 0.95), 10, 8),
+      new THREE.SphereGeometry(Math.max(0.36, meta.targetScale * 0.85), 10, 8),
       new THREE.MeshBasicMaterial({ visible: false }),
     )
-    hitMesh.position.y = Math.max(0.25, meta.targetSize * 0.45)
+    hitMesh.position.y = Math.max(0.22, meta.targetScale * 0.45)
     hitMesh.userData = { kind: 'item', itemId: def.id }
     root.add(hitMesh)
 
@@ -363,67 +453,106 @@ export class Game {
       ringMat,
       hitMesh,
       state: 'floor',
-      floorPos: new THREE.Vector3(def.pos[0], def.pos[1], def.pos[2]),
+      floorPos: new THREE.Vector3(def.pos[0], floorY, def.pos[2]),
       arcStart: new THREE.Vector3(),
       arcEnd: new THREE.Vector3(),
       arcT: 0,
+      arcStartRotY: def.rotY,
       arcTargetRotY: 0,
+      arcHeight: 0.45,
+      settleT: 0,
+      pickupT: 1,
+      pickupStartPos: new THREE.Vector3(),
       assignedZoneId: null,
     })
   }
 
-  // ─── Pointer / Raycast Interaction ─────────────────────────────────────────
+  // ─── First-Person Input Binding (WASD + Mouse untouched!) ─────────────────
 
-  private bindCanvasPointer(): void {
+  private bindControls(): void {
     const canvas = this.renderer.canvas
     canvas.addEventListener('contextmenu', e => e.preventDefault())
+
+    window.addEventListener('keydown', e => {
+      if (this.mode !== 'playing') return
+      const typing = (e.target as HTMLElement | null)?.matches?.('input, textarea')
+      if (typing) return
+      if (e.code === 'Digit1') this.selectTool('wipes')
+      else if (e.code === 'Digit2') this.selectTool('hoover')
+      else if (e.code === 'Digit3') this.selectTool('trash')
+      else if (e.code === 'Digit4') this.selectTool('hands')
+      else if (e.code === 'KeyQ' || e.code === 'Tab') {
+        e.preventDefault()
+        this.triggerSense()
+      } else if (e.code === 'KeyE') {
+        this.handleQuickInteract()
+      } else if (e.code === 'KeyC' || e.code === 'ControlLeft') {
+        this.crouchHeld = true
+      }
+    })
+
+    window.addEventListener('keyup', e => {
+      if (e.code === 'KeyC' || e.code === 'ControlLeft') this.crouchHeld = false
+    })
 
     canvas.addEventListener('pointerdown', e => {
       if (this.mode !== 'playing') return
       this.audio.unlock()
-      this.pointerDownPos = { x: e.clientX, y: e.clientY }
-      this.lastPointerPos = { x: e.clientX, y: e.clientY }
-      this.pointerDragged = false
-      this.pointerButton = e.button
-      this.isDraggingOrbit = true
-      canvas.setPointerCapture(e.pointerId)
-    })
-
-    canvas.addEventListener('pointermove', e => {
-      if (this.mode !== 'playing') return
-      this.updateHover(e.clientX, e.clientY)
-      if (!this.isDraggingOrbit) return
-      const dx = e.clientX - this.lastPointerPos.x
-      const dy = e.clientY - this.lastPointerPos.y
-      this.lastPointerPos = { x: e.clientX, y: e.clientY }
-      const totalDrag = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y)
-      if (totalDrag > 6 || this.pointerButton === 2) {
-        this.pointerDragged = true
-        const scale = 0.006 * this.sensitivity * CONFIG.camera.rotateSpeed
-        const pitchSign = this.invertY ? -1 : 1
-        this.cam.orbit(-dx * scale, dy * scale * pitchSign)
+      if (e.button === 0) {
+        if (!this.isPointerLocked && this.input.method !== 'touch' && !this.hands.usesFingertipCursor) {
+          this.input.lockPointer()
+        }
+        this.lmbHeld = true
+        this.handlePrimaryPress()
+      } else if (e.button === 2) {
+        if (this.isPointerLocked) {
+          if (this.heldItemId) this.dropHeldItem()
+          else if (this.heldPoppableId) this.dropHeldPoppable()
+          else this.triggerSense()
+        } else {
+          this.draggingLook = true
+          this.lastDragPos = { x: e.clientX, y: e.clientY }
+          try {
+            canvas.setPointerCapture(e.pointerId)
+          } catch {
+            // ignore
+          }
+        }
       }
     })
 
-    canvas.addEventListener('pointerup', e => {
-      if (this.isDraggingOrbit) {
-        this.isDraggingOrbit = false
+    window.addEventListener('pointermove', e => {
+      if (this.mode !== 'playing' || !this.draggingLook) return
+      const dx = e.clientX - this.lastDragPos.x
+      const dy = e.clientY - this.lastDragPos.y
+      this.lastDragPos = { x: e.clientX, y: e.clientY }
+      const pitchSign = this.invertY ? -1 : 1
+      const ldx = dx * 0.0045 * this.sensitivity
+      const ldy = dy * 0.0045 * this.sensitivity * pitchSign
+      this.cam.addLookDelta(ldx, ldy)
+      this.viewmodel.addLookSway(ldx, ldy)
+    })
+
+    window.addEventListener('pointerup', e => {
+      if (e.button === 0) {
+        this.lmbHeld = false
+        if (!this.hands.state.hoovering) this.audio.setHooverActive(false)
+      }
+      if (e.button === 2 && this.draggingLook) {
+        this.draggingLook = false
         try {
           canvas.releasePointerCapture(e.pointerId)
         } catch {
-          // ignore if capture was already lost
+          // ignore
         }
       }
-      if (this.mode !== 'playing') return
+    })
 
-      // Right-click drops held item cleanly
-      if (this.pointerButton === 2 && !this.pointerDragged) {
-        if (this.heldItemId) this.dropHeldItem()
-        return
-      }
-      if (!this.pointerDragged && this.pointerButton === 0) {
-        this.handleClickAt(e.clientX, e.clientY)
-      }
+    window.addEventListener('blur', () => {
+      this.lmbHeld = false
+      this.draggingLook = false
+      this.crouchHeld = false
+      this.audio.setHooverActive(false)
     })
 
     canvas.addEventListener(
@@ -431,478 +560,1316 @@ export class Game {
       e => {
         if (this.mode !== 'playing') return
         e.preventDefault()
-        this.cam.zoom(Math.sign(e.deltaY) * 0.9)
+        const idx = TOOLS_ORDER.indexOf(this.activeTool)
+        const next = (idx + (e.deltaY > 0 ? 1 : -1) + TOOLS_ORDER.length) % TOOLS_ORDER.length
+        this.selectTool(TOOLS_ORDER[next])
       },
       { passive: false },
     )
   }
 
-  private raycastTargets(clientX: number, clientY: number): THREE.Intersection[] {
-    const rect = this.renderer.canvas.getBoundingClientRect()
-    if (rect.width <= 0 || rect.height <= 0) return []
-    this.ndc.set(
-      ((clientX - rect.left) / rect.width) * 2 - 1,
-      -((clientY - rect.top) / rect.height) * 2 + 1,
-    )
-    this.raycaster.setFromCamera(this.ndc, this.cam.camera)
+  // ─── Center-Screen OR Fingertip-Cursor Raycasting & Tool Actions ──────────
+
+  private updateLookTarget(): void {
+    this.lookTarget = null
+    if (!this.builtRoom) return
+
+    if (this.hands.usesFingertipCursor) {
+      this.aimNdc.set(this.hands.state.ndcX, this.hands.state.ndcY)
+    } else {
+      this.aimNdc.set(0, 0)
+    }
+
+    this.raycaster.setFromCamera(this.aimNdc, this.cam.camera)
+    this.raycaster.far = CONFIG.player.reach + 1.2
 
     const targets: THREE.Object3D[] = []
-    for (const item of this.items) {
-      if (item.state === 'floor') targets.push(item.hitMesh)
-    }
-    if (this.builtRoom) {
-      for (const z of this.builtRoom.zones) targets.push(z.hitMesh)
-      if (this.run.phase === 'room_complete') targets.push(this.builtRoom.doorHitMesh)
-    }
-    targets.push(this.robot.hitMesh)
-    return this.raycaster.intersectObjects(targets, false)
-  }
-
-  private updateHover(clientX: number, clientY: number): void {
-    const hits = this.raycastTargets(clientX, clientY)
-    this.hoveredItemId = null
-    this.hoveredZoneId = null
-    this.hoveredDoor = false
-
-    // Prioritize zones when holding an item, otherwise prioritize floor items
-    if (this.heldItemId) {
-      const zoneHit = hits.find(h => h.object.userData?.kind === 'zone')
-      if (zoneHit) {
-        this.hoveredZoneId = zoneHit.object.userData.zoneId
-        this.renderer.canvas.style.cursor = 'pointer'
-        return
+    for (const s of this.builtRoom.stains) if (!s.cleaned) targets.push(s.mesh)
+    for (const d of this.builtRoom.dusts) if (!d.cleaned) targets.push(d.hitMesh)
+    for (const t of this.builtRoom.trash) if (!t.collected) targets.push(t.hitMesh)
+    for (const f of this.builtRoom.fixes) if (!f.fixed) targets.push(f.hitMesh)
+    for (const p of this.builtRoom.poppables) {
+      if (p.state === 'unpopped') {
+        for (const c of p.cells) if (!c.popped) targets.push(c.hitMesh)
+        targets.push(p.bodyHitMesh)
+      } else if (p.state === 'ready') {
+        targets.push(p.bodyHitMesh)
       }
     }
+    for (const it of this.items) if (it.state === 'floor') targets.push(it.hitMesh)
+    for (const z of this.builtRoom.zones) targets.push(z.hitMesh)
+    if (this.rules.isRoomClean) targets.push(this.builtRoom.doorHitMesh)
 
-    for (const h of hits) {
-      const kind = h.object.userData?.kind
-      if (kind === 'door' && this.run.phase === 'room_complete') {
-        this.hoveredDoor = true
-        this.renderer.canvas.style.cursor = 'pointer'
-        return
-      }
-      if (kind === 'item') {
-        this.hoveredItemId = h.object.userData.itemId
-        this.renderer.canvas.style.cursor = 'pointer'
-        return
-      }
-      if (kind === 'zone') {
-        this.hoveredZoneId = h.object.userData.zoneId
-        this.renderer.canvas.style.cursor = this.heldItemId ? 'pointer' : 'default'
-        return
-      }
-      if (kind === 'robot') {
-        this.renderer.canvas.style.cursor = 'pointer'
-        return
-      }
-    }
-    this.renderer.canvas.style.cursor = this.isDraggingOrbit ? 'grabbing' : 'grab'
-  }
-
-  private handleClickAt(clientX: number, clientY: number): void {
-    const hits = this.raycastTargets(clientX, clientY)
+    const hits = this.raycaster.intersectObjects(targets, false)
     if (hits.length === 0) return
 
-    // Clicking the unlocked Mansion Door advances into the next bigger room!
-    if (this.run.phase === 'room_complete' && hits.some(h => h.object.userData?.kind === 'door')) {
+    const pickBest = (): THREE.Intersection => {
+      if (this.heldItemId || this.heldPoppableId) {
+        const zHit = hits.find(h => h.object.userData?.kind === 'zone' && h.distance <= CONFIG.player.reach + 0.6)
+        if (zHit) return zHit
+      }
+      if (this.activeTool === 'hands' || this.hands.usesFingertipCursor) {
+        const bHit = hits.find(h => h.object.userData?.kind === 'bubble' && h.distance <= CONFIG.player.reach)
+        if (bHit) return bHit
+      }
+      if (this.activeTool === 'wipes') {
+        const sHit = hits.find(h => h.object.userData?.kind === 'stain' && h.distance <= CONFIG.player.reach)
+        if (sHit) return sHit
+      }
+      if (this.activeTool === 'hoover') {
+        const dHit = hits.find(h => h.object.userData?.kind === 'dust' && h.distance <= CONFIG.player.reach + 0.8)
+        if (dHit) return dHit
+      }
+      if (this.activeTool === 'trash') {
+        const tHit = hits.find(
+          h => (h.object.userData?.kind === 'trash' || h.object.userData?.kind === 'poppable') && h.distance <= CONFIG.player.reach,
+        )
+        if (tHit) return tHit
+      }
+      const closeBubble = hits.find(h => h.object.userData?.kind === 'bubble' && h.distance <= CONFIG.player.reach)
+      if (closeBubble) return closeBubble
+      return hits[0]
+    }
+
+    const best = pickBest()
+    if (best.distance > CONFIG.player.reach + 0.9) return
+    const ud = best.object.userData
+    if (!ud?.kind) return
+
+    switch (ud.kind) {
+      case 'stain':
+        this.lookTarget = {
+          kind: 'stain',
+          id: ud.stainId,
+          point: best.point.clone(),
+          uv: best.uv ? best.uv.clone() : new THREE.Vector2(0.5, 0.5),
+          dist: best.distance,
+        }
+        break
+      case 'dust':
+        this.lookTarget = { kind: 'dust', id: ud.dustId, point: best.point.clone(), dist: best.distance }
+        break
+      case 'trash':
+        this.lookTarget = { kind: 'trash', id: ud.trashId, point: best.point.clone(), dist: best.distance }
+        break
+      case 'fix':
+        this.lookTarget = { kind: 'fix', id: ud.fixId, point: best.point.clone(), dist: best.distance }
+        break
+      case 'bubble':
+        this.lookTarget = {
+          kind: 'bubble',
+          popId: ud.popId,
+          bubbleIndex: ud.bubbleIndex,
+          point: best.point.clone(),
+          dist: best.distance,
+        }
+        break
+      case 'poppable':
+        this.lookTarget = { kind: 'poppable', popId: ud.popId, point: best.point.clone(), dist: best.distance }
+        break
+      case 'item':
+        this.lookTarget = { kind: 'item', id: ud.itemId, point: best.point.clone(), dist: best.distance }
+        break
+      case 'zone':
+        this.lookTarget = { kind: 'zone', id: ud.zoneId, point: best.point.clone(), dist: best.distance }
+        break
+      case 'door':
+        this.lookTarget = { kind: 'door', point: best.point.clone(), dist: best.distance }
+        break
+    }
+  }
+
+  private handlePrimaryPress(): void {
+    this.updateLookTarget()
+    const target = this.lookTarget
+    if (!target) {
+      if (this.activeTool === 'wipes') {
+        this.viewmodel.triggerSpray()
+        this.audio.play('spray')
+      }
+      return
+    }
+
+    if (target.kind === 'door' && this.rules.isRoomClean) {
       void this.continueToNextRoom()
       return
     }
-
-    // If holding an item, clicking a furniture drop zone attempts placement!
-    if (this.heldItemId) {
-      const zoneHit = hits.find(h => h.object.userData?.kind === 'zone')
-      if (zoneHit) {
-        this.tryPlaceHeldInZone(zoneHit.object.userData.zoneId)
+    if (target.kind === 'fix') {
+      this.performFix(target.id)
+      return
+    }
+    if (target.kind === 'bubble') {
+      if (this.activeTool === 'hands') {
+        this.popBubbleById(target.popId, target.bubbleIndex)
+        this.popSweepCooldown = 0.09
+      } else if (this.activeTool === 'trash') {
+        this.warnMustPopFirst(target.popId)
+      } else {
+        this.audio.play('ui')
+        this.hooks.popup('Press [4] Hands (or [E]) to pop!', this.project(target.point), 'wrong')
+      }
+      return
+    }
+    if (target.kind === 'poppable') {
+      const pop = this.builtRoom?.poppableById.get(target.popId)
+      if (!pop) return
+      if (pop.state === 'unpopped') {
+        if (this.activeTool === 'hands') {
+          // Strictly only pop the exact bubble dome pressed — never pop a random bubble.
+          this.audio.play('ui')
+          this.hooks.popup('Aim right at an unpopped bubble dome!', this.project(target.point), 'wrong')
+        } else {
+          this.warnMustPopFirst(pop.def.id)
+        }
+        return
+      }
+      if (pop.state === 'ready') {
+        if (pop.def.target === 'trash') {
+          if (this.activeTool === 'trash') {
+            this.binBubbleWrap(pop.def.id)
+          } else {
+            this.audio.play('ui')
+            this.hooks.popup('All popped! Use [3] Trash Bag (or [E]) to bin!', this.project(target.point), 'score')
+          }
+        } else if (this.activeTool === 'hands') {
+          this.pickUpPoppable(pop.def.id)
+        } else {
+          this.audio.play('ui')
+          this.hooks.popup(`All popped! Use [4] Hands (or [E]) for ${pop.def.targetLabel}`, this.project(target.point), 'score')
+        }
         return
       }
     }
-
-    // Clicking a floor item picks it up (replacing any currently held item cleanly)
-    const itemHit = hits.find(h => h.object.userData?.kind === 'item')
-    if (itemHit) {
-      this.pickUpItem(itemHit.object.userData.itemId)
+    if (this.activeTool === 'wipes') {
+      this.viewmodel.triggerSpray()
+      this.audio.play('spray')
+      if (target.kind === 'stain') this.spraySoundCooldown = 0.55
       return
     }
-
-    // Clicking Pip makes Pip wave hello
-    const robotHit = hits.find(h => h.object.userData?.kind === 'robot')
-    if (robotHit) {
-      this.robot.waveHello(this.run.learnedRules.length)
-      this.audio.play('robot')
-      this.fx.burst(this.robot.root.position.clone().setY(1.2), '#5ee8de', 12, 3.5)
+    if (this.activeTool === 'trash') {
+      if (target.kind === 'trash') this.bagTrashItem(target.id)
+      return
+    }
+    if (this.activeTool === 'hands') {
+      if (this.heldItemId && target.kind === 'zone') {
+        this.tryPlaceHeldInZone(target.id)
+      } else if (this.heldPoppableId && target.kind === 'zone') {
+        this.tryPlaceHeldPoppableInZone(target.id)
+      } else if (target.kind === 'item') {
+        this.pickUpItem(target.id)
+      }
     }
   }
 
-  /** Programmatic & interactive pickup of a floor item by ID. */
+  /** Smart Pinch / Forward-Poke action when Hand Cam is active (auto-equips matching tool and strictly pops ONLY the exact aimed bubble!). */
+  private handleHandPinchPress(): void {
+    const target = this.lookTarget
+    if (!target) return
+    this.audio.unlock()
+
+    if (target.kind === 'door' && this.rules.isRoomClean) {
+      void this.continueToNextRoom()
+      return
+    }
+    if (target.kind === 'fix') {
+      this.performFix(target.id)
+      return
+    }
+    if (target.kind === 'bubble') {
+      if (this.activeTool !== 'hands') this.selectTool('hands', false)
+      this.popBubbleById(target.popId, target.bubbleIndex)
+      this.popSweepCooldown = 0.11
+      return
+    }
+    if (target.kind === 'poppable') {
+      const pop = this.builtRoom?.poppableById.get(target.popId)
+      if (!pop) return
+      if (pop.state === 'unpopped') {
+        // Strictly never pop a fallback bubble when pinching the border or an already-popped spot!
+        this.audio.play('ui')
+        this.hooks.popup('Aim fingertip right at an unpopped bubble!', this.project(target.point), 'wrong')
+        return
+      }
+      if (pop.state === 'ready') {
+        if (pop.def.target === 'trash') {
+          this.selectTool('trash', false)
+          this.binBubbleWrap(pop.def.id)
+        } else {
+          this.selectTool('hands', false)
+          this.pickUpPoppable(pop.def.id)
+        }
+        return
+      }
+    }
+    if (target.kind === 'trash') {
+      this.selectTool('trash', false)
+      this.bagTrashItem(target.id)
+      return
+    }
+    if (this.heldItemId && target.kind === 'zone') {
+      this.tryPlaceHeldInZone(target.id)
+      return
+    }
+    if (this.heldPoppableId && target.kind === 'zone') {
+      this.tryPlaceHeldPoppableInZone(target.id)
+      return
+    }
+    if (target.kind === 'item') {
+      this.selectTool('hands', false)
+      this.pickUpItem(target.id)
+      return
+    }
+    if (target.kind === 'stain') {
+      if (this.activeTool !== 'wipes') this.selectTool('wipes', false)
+      this.viewmodel.triggerSpray()
+      this.audio.play('spray')
+      return
+    }
+    if (target.kind === 'dust') {
+      if (this.activeTool !== 'hoover') this.selectTool('hoover', false)
+    }
+  }
+
+  /** Press E: quick-fix paintings/stools/lamps, pop aimed bubble, pick up/place props, or enter unlocked Mansion Door! */
+  handleQuickInteract(): void {
+    if (this.mode !== 'playing') return
+    this.updateLookTarget()
+    const target = this.lookTarget
+    if (!target) return
+    if (target.kind === 'door' && this.rules.isRoomClean) {
+      void this.continueToNextRoom()
+      return
+    }
+    if (target.kind === 'fix') {
+      this.performFix(target.id)
+      return
+    }
+    if (target.kind === 'bubble') {
+      this.selectTool('hands', false)
+      this.popBubbleById(target.popId, target.bubbleIndex)
+      return
+    }
+    if (target.kind === 'poppable') {
+      const pop = this.builtRoom?.poppableById.get(target.popId)
+      if (!pop) return
+      if (pop.state === 'unpopped') {
+        this.selectTool('hands', false)
+        this.hooks.popup('Aim right at an unpopped bubble to pop it!', this.project(target.point), 'wrong')
+      } else if (pop.state === 'ready') {
+        if (pop.def.target === 'trash') {
+          this.selectTool('trash', false)
+          this.binBubbleWrap(pop.def.id)
+        } else {
+          this.selectTool('hands', false)
+          this.pickUpPoppable(pop.def.id)
+        }
+      }
+      return
+    }
+    if (target.kind === 'trash') {
+      this.selectTool('trash', false)
+      this.bagTrashItem(target.id)
+      return
+    }
+    if (target.kind === 'item') {
+      this.selectTool('hands', false)
+      this.pickUpItem(target.id)
+      return
+    }
+    if (this.heldItemId && target.kind === 'zone') {
+      this.tryPlaceHeldInZone(target.id)
+      return
+    }
+    if (this.heldPoppableId && target.kind === 'zone') {
+      this.tryPlaceHeldPoppableInZone(target.id)
+      return
+    }
+    if (target.kind === 'stain') {
+      this.selectTool('wipes')
+      return
+    }
+    if (target.kind === 'dust') {
+      this.selectTool('hoover')
+    }
+  }
+
+  private performContinuousTools(dt: number, hand: HandFrameState): boolean {
+    if (!this.builtRoom) {
+      this.audio.setHooverActive(false)
+      return false
+    }
+
+    const target = this.lookTarget
+
+    // 1. Webcam Open-Palm Wave Scrubbing (Air-Clean & Hybrid modes)
+    if (hand.enabled && hand.handVisible && hand.scrubbing) {
+      if (target?.kind === 'stain') {
+        if (this.activeTool !== 'wipes') this.selectTool('wipes', false)
+        const boost = 0.75 + hand.waveIntensity * 1.1
+        this.scrubStainById(target.id, target.uv.x, target.uv.y, dt * boost, target.point)
+      }
+      this.audio.setHooverActive(false)
+      return true
+    }
+
+    // 2. Webcam Closed-Fist Cordless Hoover (Air-Clean & Hybrid modes)
+    if (hand.enabled && hand.handVisible && hand.hoovering) {
+      if (target?.kind === 'dust' && this.activeTool !== 'hoover') {
+        this.selectTool('hoover', false)
+      }
+      if (this.activeTool === 'hoover') {
+        this.audio.setHooverActive(true)
+        if (target?.kind === 'dust') this.vacuumDustById(target.id, dt)
+        return true
+      }
+    }
+
+    // 3. Webcam Held Pinch Dragging (Fingertip Pop & Hybrid modes)
+    const handPinchHold = hand.enabled && hand.handVisible && hand.pinching && (hand.mode === 'finger' || hand.mode === 'hybrid')
+    const triggerActive = this.lmbHeld || handPinchHold
+    if (!triggerActive) {
+      this.audio.setHooverActive(false)
+      return false
+    }
+
+    if (this.activeTool === 'wipes') {
+      this.audio.setHooverActive(false)
+      if (target?.kind === 'stain') {
+        this.scrubStainById(target.id, target.uv.x, target.uv.y, dt, target.point)
+        return true
+      }
+      return true
+    }
+
+    if (this.activeTool === 'hoover') {
+      this.audio.setHooverActive(true)
+      if (target?.kind === 'dust') {
+        this.vacuumDustById(target.id, dt)
+      }
+      return true
+    }
+
+    if (this.activeTool === 'trash' && target?.kind === 'trash') {
+      this.bagTrashItem(target.id)
+      return true
+    }
+
+    if (this.activeTool === 'hands' && this.popSweepCooldown <= 0) {
+      if (target?.kind === 'bubble') {
+        this.popBubbleById(target.popId, target.bubbleIndex)
+        this.popSweepCooldown = 0.1
+        return true
+      }
+    }
+
+    this.audio.setHooverActive(false)
+    return false
+  }
+
+  scrubStainById(stainId: string, u: number, v: number, dt: number, hitWorld?: THREE.Vector3): boolean {
+    const stain = this.builtRoom?.stainById.get(stainId)
+    if (!stain || stain.cleaned) return false
+
+    const res = stain.scrubAt(u, v, dt, CONFIG.tools.scrubPower)
+    const worldPt = hitWorld ?? stain.mesh.position.clone()
+
+    if (Math.random() < 0.65) this.fx.foam(worldPt, 3)
+    this.audio.play('scrub')
+    if (this.spraySoundCooldown <= 0) {
+      this.viewmodel.triggerSpray()
+      this.audio.play('spray')
+      this.spraySoundCooldown = 0.9
+    }
+
+    if (res.justFinished) {
+      this.onStainFinished(worldPt)
+      return true
+    }
+    return false
+  }
+
+  private onStainFinished(at: THREE.Vector3): void {
+    this.audio.play('cleanPop')
+    this.fx.sparkle(at)
+    const rew = this.rules.recordStainCleaned()
+    const streak = rew.combo > 1 ? ` ×${rew.combo}` : ''
+    this.hooks.popup(`+${rew.points} SPOTLESS!${streak}`, this.project(at), 'score')
+    this.checkRoomCompletedEffects(rew.roomComplete)
+  }
+
+  vacuumDustById(dustId: string, dt: number): boolean {
+    const dust = this.builtRoom?.dustById.get(dustId)
+    if (!dust || dust.cleaned) return false
+
+    const nozzle = this.viewmodel.getTipWorldPos()
+    const delta = dt * 0.95 * CONFIG.tools.hooverPower
+    const finished = dust.applyVacuum(delta, nozzle)
+
+    if (Math.random() < 0.72) {
+      this.fx.suction(dust.group.position, nozzle, dust.color, 3)
+    }
+    if (Math.random() < 0.2) this.audio.play('suck')
+
+    if (finished) {
+      this.onDustFinished(dust)
+      return true
+    }
+    return false
+  }
+
+  private onDustFinished(dust: BuiltDust): void {
+    this.audio.play('cleanPop')
+    this.fx.sparkle(dust.group.position)
+    const rew = this.rules.recordDustVacuumed()
+    const streak = rew.combo > 1 ? ` ×${rew.combo}` : ''
+    this.hooks.popup(`+${rew.points} HOOVERED!${streak}`, this.project(dust.group.position), 'score')
+    this.checkRoomCompletedEffects(rew.roomComplete)
+  }
+
+  bagTrashItem(trashId: string): boolean {
+    const tr = this.builtRoom?.trashById.get(trashId)
+    if (!tr || tr.collected) return false
+    const startWorld = tr.group.position.clone()
+    const bagTip = this.viewmodel.getTipWorldPos()
+    tr.collect(bagTip)
+    this.viewmodel.triggerPulse(true)
+    this.audio.play('trash')
+    this.fx.burst(startWorld.clone().setY(0.18), '#ffd35c', 12, 3.8)
+
+    const rew = this.rules.recordTrashBagged()
+    const streak = rew.combo > 1 ? ` ×${rew.combo}` : ''
+    this.hooks.popup(`+${rew.points} BAGGED!${streak}`, this.project(startWorld), 'score')
+    this.checkRoomCompletedEffects(rew.roomComplete)
+    return true
+  }
+
+  performFix(fixId: string): boolean {
+    const fxObj = this.builtRoom?.fixById.get(fixId)
+    if (!fxObj || fxObj.fixed) return false
+    fxObj.fixNow()
+    this.viewmodel.triggerFixSwipe()
+    this.audio.play('fix')
+    this.fx.sparkle(fxObj.group.position)
+
+    const rew = this.rules.recordFixCompleted()
+    this.hooks.popup(`+${rew.points} ${fxObj.def.actionLabel.toUpperCase()}!`, this.project(fxObj.group.position), 'score')
+    this.checkRoomCompletedEffects(rew.roomComplete)
+    return true
+  }
+
+  private warnMustPopFirst(popId: string): void {
+    const pop = this.builtRoom?.poppableById.get(popId)
+    if (!pop) return
+    this.audio.play('wrong')
+    this.cam.addShake(0.11)
+    const verb = pop.def.target === 'trash' ? 'binning' : 'shelving'
+    this.hooks.popup(
+      `Pop all bubbles by hand before ${verb}! (${pop.remainingBubbles} left)`,
+      this.project(pop.group.position.clone().setY(0.25)),
+      'wrong',
+    )
+  }
+
+  /** Pop ONLY the exact targeted bubble index on a Bubble Wrap sheet or Silicone Pop-It toy. */
+  popBubbleById(popId: string, bubbleIndex: number): boolean {
+    const pop = this.builtRoom?.poppableById.get(popId)
+    if (!pop || pop.state !== 'unpopped') return false
+    const res = pop.popBubble(bubbleIndex)
+    if (!res.popped) return false
+
+    this.viewmodel.triggerPoke()
+    const isWrap = pop.def.kind === 'bubble_wrap'
+    this.audio.play(isWrap ? 'popWrap' : 'popSilicone')
+    this.fx.burst(res.worldPos.clone().add(new THREE.Vector3(0, 0.04, 0)), isWrap ? '#b8f3ff' : '#ff90d1', 8, 2.4)
+
+    const rew = this.rules.recordBubblePopped()
+    if (res.allPoppedNow) {
+      this.audio.play('popAllDone')
+      this.fx.sparkle(pop.group.position.clone().setY(0.18))
+      const nextHint =
+        pop.def.target === 'trash'
+          ? `ALL POPPED! Bag with [3] Trash Bag`
+          : `ALL POPPED! Shelve on ${pop.def.targetLabel}`
+      this.hooks.popup(nextHint, this.project(res.worldPos), 'teach')
+      this.hooks.banner(
+        pop.def.target === 'trash'
+          ? `${pop.def.label} 9/9 popped! Now bin it with [3] Trash Bag (or [E])!`
+          : `${pop.def.label} 9/9 popped! Pick up & put it on the ${pop.def.targetLabel}!`,
+      )
+    } else {
+      this.hooks.popup(`POP! +${rew.points} (${pop.poppedCount}/${pop.totalBubbles})`, this.project(res.worldPos), 'score')
+    }
+    return true
+  }
+
+  /** Bin a fully popped Bubble Wrap sheet (rejected if any unpopped bubbles remain!). */
+  binBubbleWrap(popId: string): boolean {
+    const pop = this.builtRoom?.poppableById.get(popId)
+    if (!pop || pop.def.target !== 'trash' || pop.state === 'done' || pop.state === 'binning') return false
+    if (!pop.allPopped) {
+      this.warnMustPopFirst(popId)
+      return false
+    }
+    const startPos = pop.group.position.clone()
+    pop.state = 'binning'
+    pop.readyRing.visible = false
+    pop.beacon.visible = false
+    pop.arcStart.copy(startPos)
+    pop.arcEnd.copy(this.viewmodel.getTipWorldPos())
+    pop.arcT = 0
+    this.viewmodel.triggerPulse(true)
+    this.audio.play('trash')
+    this.fx.burst(startPos.clone().setY(0.2), '#78e8ff', 16, 4.2)
+
+    const rew = this.rules.recordPoppableFinished()
+    const streak = rew.combo > 1 ? ` ×${rew.combo}` : ''
+    this.hooks.popup(`+${rew.points} WRAP BINNED!${streak}`, this.project(startPos), 'score')
+    this.checkRoomCompletedEffects(rew.roomComplete)
+    return true
+  }
+
+  /** Pick up a fully popped Silicone Pop-It toy into first-person hands to place on the shelf! */
+  pickUpPoppable(popId: string): boolean {
+    const pop = this.builtRoom?.poppableById.get(popId)
+    if (!pop || pop.def.target === 'trash') return false
+    if (!pop.allPopped) {
+      this.warnMustPopFirst(popId)
+      return false
+    }
+    if (pop.state !== 'ready') return false
+    if (this.heldItemId) this.dropHeldItem()
+    if (this.heldPoppableId && this.heldPoppableId !== popId) this.dropHeldPoppable()
+
+    this.selectTool('hands', false)
+    this.heldPoppableId = pop.def.id
+    pop.state = 'player_held'
+    pop.readyRing.visible = false
+    const worldStart = new THREE.Vector3()
+    pop.group.getWorldPosition(worldStart)
+    this.builtRoom!.group.remove(pop.group)
+    this.viewmodel.heldPropAnchor.add(pop.group)
+    this.viewmodel.heldPropAnchor.updateMatrixWorld(true)
+    const localStart = this.viewmodel.heldPropAnchor.worldToLocal(worldStart)
+    if (localStart.length() > 1.35) localStart.setLength(1.35)
+    pop.pickupStartPos.copy(localStart)
+    pop.pickupT = 0
+    pop.group.position.copy(localStart)
+    pop.group.rotation.set(0.32, 0, 0)
+    pop.visual.position.set(0, 0, 0)
+    pop.visual.scale.set(1, 1, 1)
+
+    this.viewmodel.setHolding(true)
+    this.viewmodel.triggerPulse(false)
+    this.audio.play('pickup')
+    return true
+  }
+
+  dropHeldPoppable(): void {
+    if (!this.heldPoppableId || !this.builtRoom) return
+    const pop = this.builtRoom.poppableById.get(this.heldPoppableId)
+    if (pop && pop.state === 'player_held') {
+      const startWorld = new THREE.Vector3()
+      pop.group.getWorldPosition(startWorld)
+      this.viewmodel.heldPropAnchor.remove(pop.group)
+      this.builtRoom.group.add(pop.group)
+      const room = this.builtRoom.def
+      const dropX = THREE.MathUtils.clamp(this.cam.position.x - Math.sin(this.cam.yaw) * 0.9, -room.width * 0.44, room.width * 0.44)
+      const dropZ = THREE.MathUtils.clamp(this.cam.position.z - Math.cos(this.cam.yaw) * 0.9, -room.depth * 0.44, room.depth * 0.44)
+      const dropPos = new THREE.Vector3(dropX, getFloorSurfaceY(room, dropX, dropZ), dropZ)
+      pop.floorPos.copy(dropPos)
+      pop.group.position.copy(startWorld)
+      pop.group.rotation.set(0, 0, 0)
+      pop.arcStart.copy(startWorld)
+      pop.arcEnd.copy(dropPos)
+      pop.arcT = 0
+      pop.arcStartRotY = pop.visual.rotation.y
+      pop.arcTargetRotY = this.cam.yaw
+      pop.arcHeight = 0.24
+      pop.state = 'dropping'
+    }
+    this.heldPoppableId = null
+    this.viewmodel.setHolding(Boolean(this.heldItemId))
+  }
+
+  tryPlaceHeldPoppableInZone(zoneId: ZoneId): boolean {
+    if (!this.heldPoppableId || !this.builtRoom) return false
+    const pop = this.builtRoom.poppableById.get(this.heldPoppableId)
+    const zone = this.builtRoom.zoneById.get(zoneId)
+    if (!pop || !zone || pop.def.target === 'trash') return false
+
+    if (pop.def.target !== zoneId) {
+      this.audio.play('wrong')
+      this.cam.addShake(0.14)
+      this.hooks.popup(
+        `Place ${pop.def.label} on the ${pop.def.targetLabel}!`,
+        { x: window.innerWidth * 0.5, y: window.innerHeight * 0.42 },
+        'wrong',
+      )
+      return false
+    }
+
+    const startWorld = new THREE.Vector3()
+    pop.group.getWorldPosition(startWorld)
+    this.viewmodel.heldPropAnchor.remove(pop.group)
+    this.builtRoom.group.add(pop.group)
+    pop.group.position.copy(startWorld)
+    pop.group.rotation.set(0, 0, 0)
+    this.heldPoppableId = null
+    this.viewmodel.setHolding(false)
+    this.viewmodel.triggerPulse(false)
+
+    const dest = this.animatePoppableToZone(pop, zone)
+    this.audio.play('place')
+    this.fx.sparkle(dest)
+
+    const rew = this.rules.recordPoppableFinished()
+    const streak = rew.combo > 1 ? ` ×${rew.combo}` : ''
+    this.hooks.popup(`+${rew.points} POP-IT SHELVED!${streak}`, this.project(dest), 'score')
+    this.checkRoomCompletedEffects(rew.roomComplete)
+    return true
+  }
+
+  private animatePoppableToZone(pop: BuiltPoppable, zone: BuiltZone): THREE.Vector3 {
+    const slotIdx = Math.min(zone.worldSlots.length - 1, zone.occupiedCount)
+    zone.occupiedCount += 1
+    const dest = zone.worldSlots[slotIdx].clone()
+    pop.state = 'arcing'
+    pop.arcStart.copy(pop.group.position)
+    pop.arcEnd.copy(dest)
+    pop.arcT = 0
+    pop.arcStartRotY = pop.visual.rotation.y
+    pop.arcTargetRotY = zone.def.rotY
+    pop.arcHeight = 0.42
+    pop.readyRing.visible = false
+    return dest
+  }
+
   pickUpItem(itemId: string): boolean {
-    if (this.run.phase !== 'playing') return false
     const item = this.items.find(i => i.def.id === itemId && i.state === 'floor')
     if (!item) return false
-    if (this.heldItemId && this.heldItemId !== itemId) {
-      this.dropHeldItem()
-    }
+    if (this.heldItemId && this.heldItemId !== itemId) this.dropHeldItem()
+    if (this.heldPoppableId) this.dropHeldPoppable()
+
+    this.selectTool('hands', false)
     this.heldItemId = item.def.id
     item.state = 'player_held'
-    this.audio.play('pickup')
-    this.fx.burst(item.root.position.clone().setY(0.35), '#ffd35c', 10, 3)
+    item.ringMesh.visible = false
 
-    // If Pip was heading for this exact item, Pip cheerily yields it to the player
-    if (this.robot.targetItemId === item.def.id && !this.robot.carryingItemId) {
-      this.robot.cancelTask('Go ahead—show me where that goes!')
-    }
+    const worldStart = new THREE.Vector3()
+    item.root.getWorldPosition(worldStart)
+    this.itemsGroup.remove(item.root)
+    this.viewmodel.heldPropAnchor.add(item.root)
+    this.viewmodel.heldPropAnchor.updateMatrixWorld(true)
+    const localStart = this.viewmodel.heldPropAnchor.worldToLocal(worldStart)
+    if (localStart.length() > 1.35) localStart.setLength(1.35)
+    item.pickupStartPos.copy(localStart)
+    item.pickupT = 0
+    item.root.position.copy(localStart)
+    item.root.rotation.set(0, 0, 0)
+    item.visual.scale.set(1, 1, 1)
+
+    this.viewmodel.setHolding(true)
+    this.viewmodel.triggerPulse(false)
+    this.audio.play('pickup')
     return true
   }
 
   dropHeldItem(): void {
     if (!this.heldItemId) return
     const item = this.items.find(i => i.def.id === this.heldItemId)
-    if (item && item.state === 'player_held') {
-      item.state = 'floor'
-      item.root.position.copy(item.floorPos)
-      item.visual.position.y = 0
-      item.visual.scale.setScalar(1)
+    if (item && item.state === 'player_held' && this.builtRoom) {
+      const startWorld = new THREE.Vector3()
+      item.root.getWorldPosition(startWorld)
+      this.viewmodel.heldPropAnchor.remove(item.root)
+      this.itemsGroup.add(item.root)
+      const room = this.builtRoom.def
+      const dropX = THREE.MathUtils.clamp(this.cam.position.x - Math.sin(this.cam.yaw) * 0.9, -room.width * 0.44, room.width * 0.44)
+      const dropZ = THREE.MathUtils.clamp(this.cam.position.z - Math.cos(this.cam.yaw) * 0.9, -room.depth * 0.44, room.depth * 0.44)
+      const dropPos = new THREE.Vector3(dropX, getFloorSurfaceY(room, dropX, dropZ), dropZ)
+      item.floorPos.copy(dropPos)
+      item.root.position.copy(startWorld)
+      item.arcStart.copy(startWorld)
+      item.arcEnd.copy(dropPos)
+      item.arcT = 0
+      item.arcStartRotY = item.visual.rotation.y
+      item.arcTargetRotY = this.cam.yaw
+      item.arcHeight = 0.24
+      item.state = 'dropping'
     }
     this.heldItemId = null
-    this.audio.play('ui')
+    this.viewmodel.setHolding(Boolean(this.heldPoppableId))
   }
 
-  /** Attempt placing the player's currently held item onto the chosen furniture zone. */
-  tryPlaceHeldInZone(zoneId: string): boolean {
-    if (this.run.phase !== 'playing' || !this.heldItemId || !this.builtRoom) return false
+  tryPlaceHeldInZone(zoneId: ZoneId): boolean {
+    if (!this.heldItemId || !this.builtRoom) return false
     const item = this.items.find(i => i.def.id === this.heldItemId)
     const zone = this.builtRoom.zoneById.get(zoneId)
     if (!item || !zone) return false
 
-    if (zone.def.category !== item.def.category) {
-      this.run = recordMistake(this.run)
+    const meta = CATEGORY_META[item.def.category]
+    if (meta.zone !== zoneId) {
       this.audio.play('wrong')
-      this.cam.addShake(0.18)
-      const meta = CATEGORIES[item.def.category]
-      const screen = this.project(zone.group.position.clone().setY(1.2))
-      this.hooks.popup(`Try the ${meta.zoneLabel}!`, screen, 'wrong')
-      this.robot.reactWrongPlacement(`Hmm, ${meta.label}s belong on the ${meta.zoneLabel}!`)
+      this.cam.addShake(0.14)
+      this.hooks.popup(`Try the ${meta.zoneLabel}!`, { x: window.innerWidth * 0.5, y: window.innerHeight * 0.42 }, 'wrong')
       return false
     }
 
+    const startWorld = new THREE.Vector3()
+    item.root.getWorldPosition(startWorld)
+    this.viewmodel.heldPropAnchor.remove(item.root)
+    this.itemsGroup.add(item.root)
+    item.root.position.copy(startWorld)
     this.heldItemId = null
-    this.completeItemPlacement(item, zone, 'player')
+    this.viewmodel.setHolding(false)
+    this.viewmodel.triggerPulse(false)
+
+    this.completeItemPlacement(item, zone)
     return true
   }
 
-  private completeItemPlacement(item: SceneItem, zone: BuiltZone, actor: 'player' | 'robot'): void {
+  private animateItemToZone(item: SceneItem, zone: BuiltZone): THREE.Vector3 {
     const slotIdx = Math.min(zone.worldSlots.length - 1, zone.occupiedCount)
     zone.occupiedCount += 1
     const dest = zone.worldSlots[slotIdx].clone()
-
     item.state = 'arcing'
     item.arcStart.copy(item.root.position)
     item.arcEnd.copy(dest)
     item.arcT = 0
+    item.arcStartRotY = item.visual.rotation.y
     item.arcTargetRotY = zone.def.rotY
+    // High rim-clearing arc for laundry baskets & recycle bins so items sail over the rim and drop straight inside!
+    item.arcHeight = zone.def.id === 'basket' || zone.def.id === 'bin' ? 0.78 : 0.44
     item.assignedZoneId = zone.def.id
     item.ringMesh.visible = false
+    return dest
+  }
 
-    const outcome = recordPlacement(this.run, item.def.id, item.def.category, actor)
-    this.run = outcome.state
+  private completeItemPlacement(item: SceneItem, zone: BuiltZone): void {
+    const dest = this.animateItemToZone(item, zone)
+    const res = this.rules.placeItem(item.def.category, zone.def.id)
+    if (!res.ok) return
 
-    const meta = CATEGORIES[item.def.category]
-    const popPos = this.project(dest.clone().add(new THREE.Vector3(0, 0.45, 0)))
+    const meta = CATEGORY_META[item.def.category]
+    const popPos = this.project(dest.clone().add(new THREE.Vector3(0, 0.35, 0)))
 
-    if (outcome.taughtNewRule) {
+    if (res.firstTimeCategory) {
       this.audio.play('teach')
-      this.fx.burst(dest, '#5ee8de', 34, 6.2)
-      this.hooks.popup(`+${outcome.points} TAUGHT PIP!`, popPos, 'teach')
-      this.hooks.banner(`Pip Learned: ${meta.ruleText}`)
-      this.robot.celebrateLearned(dest, meta.ruleText)
-    } else if (actor === 'robot') {
-      this.audio.play('robot')
-      this.fx.burst(dest, '#7ef9ff', 22, 4.8)
-      this.hooks.popup(`+${outcome.points} PIP ASSIST!`, popPos, 'robot')
+      this.fx.burst(dest, '#5ee8de', 34, 6)
+      this.hooks.popup(`+${res.points} TIDY HABIT!`, popPos, 'teach')
+      this.hooks.banner(`Organized: ${meta.ruleText}`)
     } else {
       this.audio.play('place')
-      this.fx.burst(dest, '#ffd35c', 22, 5.0)
-      const streak = this.run.combo > 1 ? ` ×${this.run.combo}` : ''
-      this.hooks.popup(`+${outcome.points}${streak}`, popPos, 'score')
+      this.fx.sparkle(dest)
+      const streak = res.combo > 1 ? ` ×${res.combo}` : ''
+      this.hooks.popup(`+${res.points}${streak}`, popPos, 'score')
     }
 
-    if (outcome.mansionWon) {
+    this.checkRoomCompletedEffects(res.roomComplete)
+  }
+
+  private checkRoomCompletedEffects(justCompleted: boolean): void {
+    if (!justCompleted && !(this.rules.isRoomClean && this.roomCompleteNotified !== this.rules.roomIndex)) return
+    if (this.roomCompleteNotified === this.rules.roomIndex) return
+    this.roomCompleteNotified = this.rules.roomIndex
+
+    if (this.builtRoom) {
+      this.fx.burst(this.builtRoom.doorGroup.position.clone().setY(1.4), '#ffd35c', 48, 7.5)
+    }
+
+    if (!this.rules.hasNextRoom) {
       this.mode = 'ended'
       this.audio.play('win')
-      this.fx.burst(new THREE.Vector3(0, 1.8, 0), '#ffd35c', 65, 9)
-      if (this.builtRoom) this.robot.celebrateRoomCleared(this.builtRoom.doorGroup.position)
-      this.hooks.end(this.run)
-    } else if (outcome.roomCleared) {
+      this.audio.setHooverActive(false)
+      this.input.unlockPointer()
+      this.hooks.end(this.rules.summary(), this.rules)
+    } else {
       this.audio.play('door')
-      if (this.builtRoom) {
-        this.robot.celebrateRoomCleared(this.builtRoom.doorGroup.position)
-        this.fx.burst(this.builtRoom.doorGroup.position.clone().setY(1.4), '#ffd35c', 50, 7.5)
-      }
-      const curRoom = ROOMS[this.run.roomIndex]
-      const nextRoom = ROOMS[this.run.roomIndex + 1]
-      if (nextRoom) {
-        this.hooks.roomCleared(this.run, curRoom.name, nextRoom.name)
-      }
+      const curRoom = ROOMS[this.rules.roomIndex]
+      const nextRoom = ROOMS[this.rules.roomIndex + 1]
+      this.hooks.banner(`${curRoom.name} 100% Spotless! Door to ${nextRoom.name} unlocked!`)
+      this.hooks.roomCleared(this.rules.summary(), curRoom.name, nextRoom.name)
     }
   }
 
-  // ─── Fixed-step Simulation ─────────────────────────────────────────────────
+  // ─── Fixed Simulation Step ─────────────────────────────────────────────────
 
   step(dt: number): void {
-    const playing = this.mode === 'playing'
-    if (!playing) return
+    if (this.mode !== 'playing') return
 
-    this.run.unranked ||= tuning.unranked
+    this.rules.unranked ||= tuning.unranked
+    this.rules.step(dt)
+    this.spraySoundCooldown = Math.max(0, this.spraySoundCooldown - dt)
+    this.popSweepCooldown = Math.max(0, this.popSweepCooldown - dt)
+    this.senseTimer = Math.max(0, this.senseTimer - dt)
+    this.senseCooldown = Math.max(0, this.senseCooldown - dt)
 
-    // Keyboard camera orbit (WASD / Arrow keys / Q & E)
-    const moveX = this.input.move.x
-    const moveY = this.input.move.y
-    if (Math.abs(moveX) > 0.05 || Math.abs(moveY) > 0.05) {
-      this.cam.orbit(moveX * 1.45 * dt, moveY * 0.9 * dt)
+    // Mouse look delta from Pointer Lock / gamepad / touch (always active!)
+    const look = this.input.takeLook()
+    if (Math.abs(look.x) > 1e-6 || Math.abs(look.y) > 1e-6) {
+      this.cam.addLookDelta(look.x, look.y)
+      this.viewmodel.addLookSway(look.x, look.y)
     }
 
-    if (this.run.phase === 'playing') {
-      this.run = tick(this.run, dt)
+    // First-person WASD walking + sprint + crouch + wall/furniture collision
+    this.cam.update(dt, this.input.move.x, this.input.move.y, this.input.held('sprint'), this.crouchHeld, this.reducedMotion)
+
+    // Update optional Webcam Hand-Gesture Tracker
+    const hand = this.hands.update(dt)
+
+    // Update center-screen OR fingertip-cursor raycast
+    this.updateLookTarget()
+
+    // Discrete webcam hand events (Peace Sign -> Dirt Sense; Pinch/Poke -> Smart Exact Click/Pop)
+    if (hand.enabled && hand.handVisible) {
+      if (hand.justTriggeredSense) this.triggerSense()
+      if (hand.justPinched) this.handleHandPinchPress()
     }
 
-    // Step Pip the Helper Robot!
-    this.robot.step(dt, {
-      canRequestTask:
-        this.run.phase === 'playing' &&
-        this.robotAssistEnabled &&
-        this.run.learnedRules.length > 0,
-      requestTask: () => {
-        tuning.activate('task')
-        return this.assignRobotNextTask()
-      },
-      getItemPos: itemId => {
-        const it = this.items.find(i => i.def.id === itemId && i.state === 'floor')
-        return it ? it.root.position : null
-      },
-      onPickUpItem: itemId => {
-        if (!this.builtRoom) return null
-        const it = this.items.find(i => i.def.id === itemId && i.state === 'floor')
-        if (!it) return null
-        const zone = this.builtRoom.zoneByCategory.get(it.def.category)
-        if (!zone) return null
-        it.state = 'robot_carried'
-        it.ringMesh.visible = false
-        this.audio.play('pickup')
-        return {
-          zoneStandPos: zone.robotStandWorld,
-          zoneLabel: zone.def.label,
-        }
-      },
-      onDeliverItem: itemId => {
-        if (!this.builtRoom) return
-        const it = this.items.find(i => i.def.id === itemId && i.state === 'robot_carried')
-        if (!it) return
-        const zone = this.builtRoom.zoneByCategory.get(it.def.category)
-        if (!zone) return
-        this.completeItemPlacement(it, zone, 'robot')
-      },
-    })
+    // Continuous tools (Mouse LMB OR Open-Palm Wave Scrub / Fist Hoover / Pinched Fingertip Drag)
+    const acting = this.performContinuousTools(dt, hand)
+    this.viewmodel.setActing(acting)
 
-    // Sync carried item to Pip's front carry anchor
-    if (this.robot.carryingItemId) {
-      const carried = this.items.find(i => i.def.id === this.robot.carryingItemId)
-      if (carried && carried.state === 'robot_carried') {
-        const carryWorld = new THREE.Vector3()
-        this.robot.carryAnchor.getWorldPosition(carryWorld)
-        carried.root.position.copy(carryWorld)
-        carried.visual.position.y = 0
-        carried.visual.rotation.y = this.robot.visualPivot.rotation.y
-      }
-    }
-
-    // Animate arcing items smoothly into furniture slots
+    // Animate arcing props & interactive room fixes
+    // Animate held-prop pull-into-hand, rim-clearing placement arcs, floor drops & elastic landing settle!
     for (const item of this.items) {
-      if (item.state === 'arcing') {
-        item.arcT = Math.min(1, item.arcT + dt * 3.1)
+      if (item.state === 'player_held' && item.pickupT < 1) {
+        item.pickupT = Math.min(1, item.pickupT + dt * 4.8)
+        const ease = 1 - (1 - item.pickupT) ** 3
+        item.root.position.lerpVectors(item.pickupStartPos, new THREE.Vector3(0, 0, 0), ease)
+        item.root.position.y += Math.sin(item.pickupT * Math.PI) * 0.08
+        const popScale = 1 + Math.sin(item.pickupT * Math.PI) * 0.07
+        item.visual.scale.setScalar(popScale)
+        if (item.pickupT >= 1) {
+          item.root.position.set(0, 0, 0)
+          item.visual.scale.set(1, 1, 1)
+        }
+      } else if (item.state === 'arcing' || item.state === 'dropping') {
+        const speed = item.state === 'dropping' ? 4.4 : 2.8
+        item.arcT = Math.min(1, item.arcT + dt * speed)
         const ease = 1 - (1 - item.arcT) ** 3
         item.root.position.lerpVectors(item.arcStart, item.arcEnd, ease)
-        item.root.position.y += Math.sin(item.arcT * Math.PI) * 0.65
-        item.visual.position.y = 0
-        item.visual.scale.setScalar(1 + Math.sin(item.arcT * Math.PI) * 0.14)
+        // Asymmetric rim-clearing arc: reaches apex early and drops cleanly downward into baskets/shelves
+        const arcCurve = Math.sin(Math.pow(item.arcT, 0.85) * Math.PI)
+        item.root.position.y += arcCurve * item.arcHeight
+        item.visual.rotation.y = THREE.MathUtils.lerp(item.arcStartRotY, item.arcTargetRotY, ease)
+        item.visual.rotation.x = Math.sin(item.arcT * Math.PI) * (item.state === 'arcing' ? 0.24 : 0.12)
         if (item.arcT >= 1) {
-          item.state = 'tidied'
           item.root.position.copy(item.arcEnd)
-          item.visual.scale.setScalar(1)
           item.visual.rotation.y = item.arcTargetRotY
+          item.visual.rotation.x = 0
+          this.fx.puff(item.arcEnd, 0.5)
+          if (item.state === 'dropping') {
+            item.state = 'floor'
+            item.ringMesh.visible = true
+            item.settleT = 0.001
+          } else {
+            item.state = 'settling'
+            item.settleT = 0
+          }
+        }
+      } else if (item.state === 'settling' || (item.state === 'floor' && item.settleT > 0)) {
+        item.settleT = Math.min(1, item.settleT + dt * 2.9)
+        const s = item.settleT
+        const sq = Math.sin(s * Math.PI * 2.5) * Math.exp(-s * 5.2) * 0.24
+        const scaleY = Math.max(0.72, 1 - sq)
+        const scaleXZ = 1 / Math.sqrt(scaleY)
+        item.visual.scale.set(scaleXZ, scaleY, scaleXZ)
+        if (item.settleT >= 1) {
+          item.visual.scale.set(1, 1, 1)
+          item.settleT = 0
+          if (item.state === 'settling') item.state = 'tidied'
         }
       }
     }
 
-    // Smoothly swing open the Grand Mansion Door once the room is 100% tidy!
     if (this.builtRoom) {
-      const wantOpen = this.run.phase === 'room_complete' || this.run.phase === 'won' ? 1 : 0
+      const bagTip = this.viewmodel.getTipWorldPos()
+      for (const tr of this.builtRoom.trash) tr.update(dt, bagTip)
+      for (const f of this.builtRoom.fixes) f.update(dt)
+      for (const pop of this.builtRoom.poppables) {
+        const aimedBubble =
+          this.lookTarget?.kind === 'bubble' && this.lookTarget.popId === pop.def.id ? this.lookTarget.bubbleIndex : null
+        pop.update(dt, this.time, aimedBubble)
+        if (pop.state === 'player_held' && pop.pickupT < 1) {
+          pop.pickupT = Math.min(1, pop.pickupT + dt * 4.8)
+          const ease = 1 - (1 - pop.pickupT) ** 3
+          pop.group.position.lerpVectors(pop.pickupStartPos, new THREE.Vector3(0, 0.04, 0), ease)
+          if (pop.pickupT >= 1) pop.group.position.set(0, 0.04, 0)
+        } else if (pop.state === 'binning') {
+          pop.arcT = Math.min(1, pop.arcT + dt * 4.4)
+          const ease = 1 - (1 - pop.arcT) ** 3
+          pop.group.position.lerpVectors(pop.arcStart, bagTip, ease)
+          pop.group.position.y += Math.sin(pop.arcT * Math.PI) * 0.34
+          pop.visual.rotation.x += dt * 11
+          pop.visual.rotation.y += dt * 13
+          pop.visual.scale.setScalar(Math.max(0.06, 1 - ease * 0.9))
+          if (pop.arcT >= 1) {
+            pop.state = 'done'
+            pop.group.visible = false
+          }
+        } else if (pop.state === 'arcing' || pop.state === 'dropping') {
+          const speed = pop.state === 'dropping' ? 4.4 : 2.9
+          pop.arcT = Math.min(1, pop.arcT + dt * speed)
+          const ease = 1 - (1 - pop.arcT) ** 3
+          pop.group.position.lerpVectors(pop.arcStart, pop.arcEnd, ease)
+          pop.group.position.y += Math.sin(Math.pow(pop.arcT, 0.85) * Math.PI) * pop.arcHeight
+          pop.visual.rotation.y = THREE.MathUtils.lerp(pop.arcStartRotY, pop.arcTargetRotY, ease)
+          pop.visual.rotation.x = Math.sin(pop.arcT * Math.PI) * 0.22
+          if (pop.arcT >= 1) {
+            pop.group.position.copy(pop.arcEnd)
+            pop.visual.rotation.y = pop.arcTargetRotY
+            pop.visual.rotation.x = 0
+            this.fx.puff(pop.arcEnd, 0.45)
+            if (pop.state === 'dropping') {
+              pop.state = 'ready'
+              pop.readyRing.visible = true
+              pop.settleT = 0.001
+            } else {
+              pop.state = 'settling'
+              pop.settleT = 0
+            }
+          }
+        } else if (pop.state === 'settling' || (pop.state === 'ready' && pop.settleT > 0)) {
+          pop.settleT = Math.min(1, pop.settleT + dt * 3.0)
+          const s = pop.settleT
+          const sq = Math.sin(s * Math.PI * 2.5) * Math.exp(-s * 5.2) * 0.22
+          const scaleY = Math.max(0.75, 1 - sq)
+          const scaleXZ = 1 / Math.sqrt(scaleY)
+          pop.visual.scale.set(scaleXZ, scaleY, scaleXZ)
+          if (pop.settleT >= 1) {
+            pop.visual.scale.set(1, 1, 1)
+            pop.settleT = 0
+            if (pop.state === 'settling') pop.state = 'done'
+          }
+        }
+      }
+      const wantOpen = this.rules.isRoomClean ? 1 : 0
       this.doorOpenProgress += (wantOpen - this.doorOpenProgress) * Math.min(1, dt * 3.2)
-      const angle = this.doorOpenProgress * 1.15
+      const angle = this.doorOpenProgress * 1.18
       this.builtRoom.doorLeafLeft.rotation.y = -angle
       this.builtRoom.doorLeafRight.rotation.y = angle
-      this.builtRoom.doorGlowMat.opacity = 0.12 + this.doorOpenProgress * (0.72 + Math.sin(this.time * 4) * 0.12)
+      this.builtRoom.doorGlowMat.opacity = 0.14 + this.doorOpenProgress * (0.76 + Math.sin(this.time * 4) * 0.1)
+      this.builtRoom.chandelierLight.intensity = (this.rules.roomIndex === 2 ? 1.55 : 1.25) + this.rules.roomProgress * 0.45
     }
   }
 
-  private assignRobotNextTask(): boolean {
-    if (!this.builtRoom) return false
-    const learned = new Set(this.run.learnedRules)
-    let best: SceneItem | null = null
-    let bestDistSq = Infinity
-
-    for (const item of this.items) {
-      if (item.state !== 'floor') continue
-      if (!learned.has(item.def.category)) continue
-      const dSq = item.root.position.distanceToSquared(this.robot.root.position)
-      if (dSq < bestDistSq) {
-        bestDistSq = dSq
-        best = item
-      }
-    }
-    if (!best) return false
-    const zone = this.builtRoom.zoneByCategory.get(best.def.category)
-    if (!zone) return false
-    const meta = CATEGORIES[best.def.category]
-    this.robot.assignTask(best.def.id, best.def.category, best.root.position, meta.label, zone.def.label)
-    return true
-  }
-
-  // ─── Per-frame Visual Render ───────────────────────────────────────────────
+  // ─── Render Frame ──────────────────────────────────────────────────────────
 
   render(_alpha: number, frameSeconds: number): void {
     this.time += frameSeconds
     if (this.mode === 'attract') {
+      this.viewmodel.root.visible = false
       this.cam.updateAttract(this.time)
     } else {
-      this.cam.update(frameSeconds, this.reducedMotion)
+      this.viewmodel.root.visible = true
+      this.viewmodel.update(frameSeconds, this.cam.moveSpeed01, this.reducedMotion)
     }
 
-    this.robot.updateAnimation(frameSeconds)
     this.fx.update(frameSeconds)
-    this.updateHighlights()
+    this.updateVisualHighlights()
     this.renderer.render(this.scene, this.cam.camera)
   }
 
-  private updateHighlights(): void {
-    const heldItem = this.heldItemId ? this.items.find(i => i.def.id === this.heldItemId) : null
-    const isTutorial = ROOMS[this.run.roomIndex]?.isTutorial ?? false
-    const pulse = 0.5 + 0.5 * Math.sin(this.time * 5.2)
+  private updateVisualHighlights(): void {
+    if (!this.builtRoom) return
+    const senseStrength = this.senseTimer > 0 ? Math.min(1, this.senseTimer * 0.8) : 0
+    const pulse = 0.5 + 0.5 * Math.sin(this.time * 5.5)
 
-    // Highlight floor & held items
-    for (const item of this.items) {
-      if (item.state === 'player_held') {
-        item.visual.position.y = 0.85 + Math.sin(this.time * 4.5) * 0.08
-        item.visual.rotation.y += 0.018
-        item.visual.scale.setScalar(1.16)
-        item.ringMesh.visible = true
-        item.ringMat.color.set('#5ee8de')
-        item.ringMat.opacity = 0.75
-      } else if (item.state === 'floor') {
-        const hovered = item.def.id === this.hoveredItemId
-        const known = this.run.learnedRules.includes(item.def.category)
-        item.visual.position.y = hovered ? 0.14 + pulse * 0.06 : 0
-        item.visual.scale.setScalar(hovered ? 1.12 : 1)
-        item.ringMesh.visible = true
-        item.ringMat.color.set(hovered ? '#ffffff' : known ? '#5ee8de' : '#ffd35c')
-        item.ringMat.opacity = hovered ? 0.85 : 0.28 + pulse * 0.22
-      }
+    for (const s of this.builtRoom.stains) s.setSenseGlow(senseStrength, this.time)
+    for (const d of this.builtRoom.dusts) d.setSenseGlow(senseStrength, this.time)
+    for (const t of this.builtRoom.trash) t.setSenseGlow(senseStrength, this.time)
+    for (const f of this.builtRoom.fixes) f.setSenseGlow(senseStrength, this.time)
+    for (const p of this.builtRoom.poppables) p.setSenseGlow(senseStrength, this.time)
+
+    const heldItem = this.heldItemId ? this.items.find(i => i.def.id === this.heldItemId) : null
+    const heldPop = this.heldPoppableId ? this.builtRoom.poppableById.get(this.heldPoppableId) : null
+    for (const it of this.items) {
+      if (it.state !== 'floor') continue
+      const aimed = this.lookTarget?.kind === 'item' && this.lookTarget.id === it.def.id
+      it.ringMat.opacity = aimed ? 0.85 : senseStrength > 0 ? 0.72 : 0.24 + pulse * 0.14
+      it.ringMat.color.set(aimed ? '#ffffff' : this.rules.hasOrganizedCategory(it.def.category) ? '#5ee8de' : '#ffd35c')
     }
 
-    // Highlight furniture drop zones
-    if (this.builtRoom) {
-      for (const z of this.builtRoom.zones) {
-        const isHovered = z.def.id === this.hoveredZoneId
-        const isHeldMatch = heldItem ? z.def.category === heldItem.def.category : false
-        if (heldItem && (isTutorial ? isHeldMatch : isHovered)) {
-          z.ringMat.color.set(isHeldMatch || !isTutorial ? '#7ef9ff' : '#ffd35c')
-          z.ringMat.opacity = isHovered ? 0.9 : 0.52 + pulse * 0.35
-          const s = 1 + pulse * 0.08
-          z.ringMesh.scale.setScalar(s)
-        } else if (heldItem) {
-          z.ringMat.color.set('#ffd35c')
-          z.ringMat.opacity = 0.24
-          z.ringMesh.scale.setScalar(1)
-        } else {
-          z.ringMat.color.set('#ffd35c')
-          z.ringMat.opacity = isHovered ? 0.42 : 0.12
-          z.ringMesh.scale.setScalar(1)
+    for (const z of this.builtRoom.zones) {
+      const aimed = this.lookTarget?.kind === 'zone' && this.lookTarget.id === z.def.id
+      const matchesHeld =
+        (heldItem ? z.def.accepts.includes(heldItem.def.category) : false) ||
+        (heldPop ? heldPop.def.target === z.def.id : false)
+      if ((heldItem || heldPop) && (this.rules.roomIndex === 0 || heldPop ? matchesHeld : aimed)) {
+        z.ringMat.color.set('#78f5ee')
+        z.ringMat.opacity = aimed ? 0.9 : 0.48 + pulse * 0.3
+      } else {
+        z.ringMat.color.set('#ffd666')
+        z.ringMat.opacity = aimed ? 0.42 : 0.12
+      }
+    }
+  }
+
+  // ─── HUD Snapshot ──────────────────────────────────────────────────────────
+
+  hudSnapshot(): HudSnapshot {
+    const room = ROOMS[this.rules.roomIndex]
+    const nextRoom = ROOMS[this.rules.roomIndex + 1] ?? null
+    const held = this.heldItemId ? this.items.find(i => i.def.id === this.heldItemId) : null
+    const heldMeta = held ? CATEGORY_META[held.def.category] : null
+    const heldPop = this.heldPoppableId ? this.builtRoom?.poppableById.get(this.heldPoppableId) ?? null : null
+    const effectiveHeldLabel = heldMeta?.label ?? (heldPop ? `${heldPop.def.label} → ${heldPop.def.targetLabel}` : null)
+
+    const targetPrompt = this.buildTargetPrompt(effectiveHeldLabel)
+
+    return {
+      mode: this.mode,
+      roomIndex: this.rules.roomIndex,
+      totalRooms: ROOMS.length,
+      roomName: room.name,
+      roomSizeLabel: room.sizeLabel,
+      roomBadge: room.badge,
+      nextRoomName: nextRoom?.name ?? null,
+      roomPercent: this.rules.roomPercent,
+      counts: { ...this.rules.counts },
+      score: this.rules.score,
+      combo: this.rules.combo,
+      comboTimer: this.rules.comboTimer,
+      elapsed: this.rules.elapsedSeconds,
+      activeTool: this.activeTool,
+      heldLabel: effectiveHeldLabel,
+      heldCategory: held?.def.category ?? null,
+      targetPrompt,
+      tipText: room.tip,
+      senseCooldown: this.senseCooldown,
+      senseActive: this.senseTimer > 0,
+      pointerLocked: this.isPointerLocked,
+      organizedCategories: this.rules.getOrganizedCategories(),
+      doorUnlocked: this.rules.isRoomClean,
+      hand: { ...this.hands.state },
+    }
+  }
+
+  private buildTargetPrompt(heldLabel: string | null): TargetPrompt | null {
+    const t = this.lookTarget
+    if (!t || !this.builtRoom) return null
+    const fingerMode = this.hands.usesFingertipCursor
+
+    switch (t.kind) {
+      case 'stain': {
+        const s = this.builtRoom.stainById.get(t.id)
+        if (!s || s.cleaned) return null
+        const wrong = this.activeTool !== 'wipes' && !this.hands.state.enabled
+        return {
+          title: s.def.label,
+          action: this.hands.state.enabled
+            ? 'Wave Open Palm or Hold Click to Scrub'
+            : wrong
+              ? 'Switch to [1] Wipes & Hold Click to Wash'
+              : 'Hold Click to Scrub Clean',
+          progress: s.progress,
+          wrongTool: wrong,
+          suggestedTool: 'wipes',
+        }
+      }
+      case 'dust': {
+        const d = this.builtRoom.dustById.get(t.id)
+        if (!d || d.cleaned) return null
+        const wrong = this.activeTool !== 'hoover' && !this.hands.state.enabled
+        return {
+          title: d.def.label,
+          action: this.hands.state.enabled
+            ? 'Hold Fist or Click to Hoover Up'
+            : wrong
+              ? 'Switch to [2] Hoover & Hold Click to Vacuum'
+              : 'Hold Click to Hoover Up',
+          progress: d.progress,
+          wrongTool: wrong,
+          suggestedTool: 'hoover',
+        }
+      }
+      case 'trash': {
+        const tr = this.builtRoom.trashById.get(t.id)
+        if (!tr || tr.collected) return null
+        const wrong = this.activeTool !== 'trash' && !fingerMode
+        return {
+          title: tr.def.label,
+          action: fingerMode
+            ? 'Pinch to Bag Trash'
+            : wrong
+              ? 'Press [3] Trash Bag or [E] to Bag'
+              : 'Click to Bag Trash',
+          progress: null,
+          wrongTool: wrong,
+          suggestedTool: 'trash',
+        }
+      }
+      case 'fix': {
+        const f = this.builtRoom.fixById.get(t.id)
+        if (!f || f.fixed) return null
+        return {
+          title: f.def.label,
+          action: fingerMode ? `Pinch or Click — ${f.def.actionLabel}` : `Click or Press [E] — ${f.def.actionLabel}`,
+          progress: null,
+          wrongTool: false,
+        }
+      }
+      case 'bubble':
+      case 'poppable': {
+        const pop = this.builtRoom.poppableById.get(t.popId)
+        if (!pop || (pop.state !== 'unpopped' && pop.state !== 'ready')) return null
+        if (pop.state === 'unpopped') {
+          const wrong = this.activeTool !== 'hands' && !fingerMode
+          const verb = pop.def.target === 'trash' ? 'binning' : 'shelving'
+          const onExactBubble = t.kind === 'bubble'
+          return {
+            title: `${pop.def.label} (${pop.poppedCount}/${pop.totalBubbles} popped)`,
+            action: wrong
+              ? `Press [4] Hands or [E] to Pop (${pop.remainingBubbles} left before ${verb})`
+              : onExactBubble
+                ? fingerMode
+                  ? 'Pinch / Poke to Pop This Exact Bubble!'
+                  : 'Click to Pop This Bubble!'
+                : 'Aim directly at an unpopped bubble dome to pop it',
+            progress: pop.poppedCount / pop.totalBubbles,
+            progressLabel: `${pop.poppedCount}/${pop.totalBubbles} popped`,
+            wrongTool: wrong,
+            suggestedTool: 'hands',
+          }
+        }
+        if (pop.state === 'ready') {
+          if (pop.def.target === 'trash') {
+            const wrong = this.activeTool !== 'trash' && !fingerMode
+            return {
+              title: `${pop.def.label} (All 9 Popped!)`,
+              action: fingerMode
+                ? 'Pinch to Bin Popped Bubble Wrap'
+                : wrong
+                  ? 'Press [3] Trash Bag or [E] to Bin'
+                  : 'Click to Bin Popped Bubble Wrap',
+              progress: 1,
+              progressLabel: '9/9 popped!',
+              wrongTool: wrong,
+              suggestedTool: 'trash',
+            }
+          }
+          const wrong = this.activeTool !== 'hands' && !fingerMode
+          return {
+            title: `${pop.def.label} (All 9 Popped!)`,
+            action: fingerMode
+              ? `Pinch to Pick Up for ${pop.def.targetLabel}`
+              : wrong
+                ? `Press [4] Hands or [E] to Carry to ${pop.def.targetLabel}`
+                : `Click to Pick Up for ${pop.def.targetLabel}`,
+            progress: 1,
+            progressLabel: '9/9 popped!',
+            wrongTool: wrong,
+            suggestedTool: 'hands',
+          }
+        }
+        return null
+      }
+      case 'item': {
+        const it = this.items.find(i => i.def.id === t.id)
+        if (!it || it.state !== 'floor') return null
+        const m = CATEGORY_META[it.def.category]
+        const wrong = this.activeTool !== 'hands' && !fingerMode
+        return {
+          title: `${m.label} → ${m.zoneLabel}`,
+          action: fingerMode
+            ? 'Pinch to Pick Up & Organize'
+            : wrong
+              ? 'Press [4] Hands or [E] to Pick Up'
+              : 'Click to Pick Up & Organize',
+          progress: null,
+          wrongTool: wrong,
+          suggestedTool: 'hands',
+        }
+      }
+      case 'zone': {
+        const z = this.builtRoom.zoneById.get(t.id)
+        if (!z || !heldLabel) return null
+        return {
+          title: z.def.label,
+          action: fingerMode ? `Pinch or Click to Place ${heldLabel}` : `Click or [E] to Place ${heldLabel}`,
+          progress: null,
+          wrongTool: false,
+        }
+      }
+      case 'door': {
+        if (!this.rules.isRoomClean) return null
+        const next = ROOMS[this.rules.roomIndex + 1]
+        return {
+          title: 'Grand Mansion Door',
+          action: next ? `Click or [E] — Enter ${next.name}` : 'Mansion Spotless!',
+          progress: null,
+          wrongTool: false,
         }
       }
     }
   }
 
-  // ─── HUD Snapshot & Helpers ────────────────────────────────────────────────
+  // ─── Test / Smoke Inspection Helpers ───────────────────────────────────────
 
-  hudSnapshot(): HudSnapshot {
-    const room = ROOMS[this.run.roomIndex]
-    const nextRoom = ROOMS[this.run.roomIndex + 1] ?? null
-    const held = this.heldItemId ? this.items.find(i => i.def.id === this.heldItemId) : null
-    const heldMeta = held ? CATEGORIES[held.def.category] : null
-
-    let hoverHint: string | null = null
-    if (this.hoveredDoor && this.run.phase === 'room_complete' && nextRoom) {
-      hoverHint = `Click Mansion Door → Enter ${nextRoom.name}`
-    } else if (held && this.hoveredZoneId && this.builtRoom) {
-      const z = this.builtRoom.zoneById.get(this.hoveredZoneId)
-      if (z) hoverHint = `Click to place ${heldMeta!.label} on ${z.def.label}`
-    } else if (!held && this.hoveredItemId) {
-      const it = this.items.find(i => i.def.id === this.hoveredItemId)
-      if (it) {
-        const m = CATEGORIES[it.def.category]
-        const known = this.run.learnedRules.includes(it.def.category)
-        hoverHint = known
-          ? `${m.label} (Pip knows: ${m.ruleText}) — Click to pick up`
-          : `${m.label} (New for Pip!) — Click to pick up & teach`
-      }
-    }
-
-    // Step-by-step tutorial prompt exclusively in Room 1 (Cozy Study Nook)
-    let tutorialMessage: string | null = null
-    if (room.isTutorial && this.run.phase === 'playing') {
-      if (this.run.roomTidied === 0 && !held) {
-        tutorialMessage = 'Step 1: Click any scattered item on the floor (try the red Storybook!) to pick it up.'
-      } else if (held && this.run.learnedRules.length === 0) {
-        const m = CATEGORIES[held.def.category]
-        tutorialMessage = `Step 2: Click the glowing ${m.zoneLabel} to place the ${m.label} and teach Pip where it belongs!`
-      } else if (this.run.learnedRules.length === 1 && this.run.roomTidied < this.run.roomTotal) {
-        const firstRule = CATEGORIES[this.run.learnedRules[0]].ruleText
-        tutorialMessage = `Pip learned ${firstRule}! Watch Pip tidy matching items automatically while you teach the remaining items.`
-      } else {
-        tutorialMessage = 'Finish tidying this small study room to unlock the Mansion Door into the bigger Living Parlor!'
-      }
-    }
-
-    const robotHeadWorld = this.robot.root.position.clone().add(new THREE.Vector3(0, 1.82, 0))
-    const robotScreenPos = this.project(robotHeadWorld)
-
+  getRemainingTasks() {
+    if (!this.builtRoom) return { stains: [], dusts: [], trash: [], fixes: [], props: [], poppables: [] }
     return {
-      run: this.run,
-      roomName: room.name,
-      roomSizeLabel: room.sizeLabel,
-      roomSubtitle: room.subtitle,
-      nextRoomName: nextRoom?.name ?? null,
-      heldLabel: heldMeta?.label ?? null,
-      heldCategory: held?.def.category ?? null,
-      hoverHint,
-      tutorialMessage,
-      robotAssistEnabled: this.robotAssistEnabled,
-      robotBubble: this.robot.bubbleText,
-      robotScreenPos,
-      doorUnlocked: this.run.phase === 'room_complete' || this.run.phase === 'won',
+      stains: this.builtRoom.stains.filter(s => !s.cleaned).map(s => ({ id: s.def.id, pos: s.mesh.position.toArray() })),
+      dusts: this.builtRoom.dusts.filter(d => !d.cleaned).map(d => ({ id: d.def.id, pos: d.group.position.toArray() })),
+      trash: this.builtRoom.trash.filter(t => !t.collected).map(t => ({ id: t.def.id, pos: t.group.position.toArray() })),
+      fixes: this.builtRoom.fixes.filter(f => !f.fixed).map(f => ({ id: f.def.id, pos: f.group.position.toArray() })),
+      props: this.items
+        .filter(i => i.state === 'floor' || i.state === 'player_held')
+        .map(i => ({ id: i.def.id, category: i.def.category, zone: CATEGORY_META[i.def.category].zone, pos: i.root.position.toArray() })),
+      poppables: this.builtRoom.poppables
+        .filter(p => p.state === 'unpopped' || p.state === 'ready' || p.state === 'player_held')
+        .map(p => ({
+          id: p.def.id,
+          kind: p.def.kind,
+          target: p.def.target,
+          state: p.state,
+          popped: p.poppedCount,
+          total: p.totalBubbles,
+          pos: p.group.position.toArray(),
+        })),
     }
   }
 
-  /** Helper used by smoke tests to inspect remaining items in the active room. */
-  remainingItems(): Array<{ id: string; category: ItemCategory; zoneId: string }> {
-    if (!this.builtRoom) return []
-    const out: Array<{ id: string; category: ItemCategory; zoneId: string }> = []
-    for (const item of this.items) {
-      if (item.state === 'floor' || item.state === 'player_held') {
-        const z = this.builtRoom.zoneByCategory.get(item.def.category)
-        if (z) out.push({ id: item.def.id, category: item.def.category, zoneId: z.def.id })
-      }
-    }
-    return out
+  /** Normalized 0..1 viewport coordinates of an exact bubble dome (for testing fingertip raycasting). */
+  getPlacedItemsAudit() {
+    return this.items
+      .filter(i => i.state === 'tidied' || i.state === 'settling' || i.state === 'arcing')
+      .map(i => {
+        const box = new THREE.Box3().setFromObject(i.visual)
+        return {
+          id: i.def.id,
+          category: i.def.category,
+          zoneId: i.assignedZoneId,
+          state: i.state,
+          rootY: Number(i.root.position.y.toFixed(3)),
+          visualMinY: Number(box.min.y.toFixed(3)),
+          visualMaxY: Number(box.max.y.toFixed(3)),
+        }
+      })
+  }
+
+  getBubbleViewportPos(popId: string, bubbleIndex: number): { x: number; y: number } | null {
+    const pop = this.builtRoom?.poppableById.get(popId)
+    const cell = pop?.cells[bubbleIndex]
+    if (!cell) return null
+    this.cam.camera.updateMatrixWorld(true)
+    pop.group.updateMatrixWorld(true)
+    const world = new THREE.Vector3()
+    cell.hitMesh.getWorldPosition(world)
+    const projected = world.project(this.cam.camera)
+    return { x: (projected.x + 1) * 0.5, y: (1 - projected.y) * 0.5 }
+  }
+
+  /** Position player facing a specific room target smoothly (for camera framing & smoke tests). */
+  focusTarget(pos: [number, number, number], standDist = 1.6): void {
+    const target = new THREE.Vector3(pos[0], pos[1], pos[2])
+    const dir = new THREE.Vector3(0 - pos[0], 0, 0 - pos[2])
+    if (dir.lengthSq() < 0.01) dir.set(0, 0, 1)
+    dir.normalize()
+    const stand = new THREE.Vector3(pos[0] + dir.x * standDist, 0, pos[2] + dir.z * standDist)
+    this.cam.setPose(stand.x, stand.z, 0)
+    this.cam.lookAtWorld(target)
+    this.updateLookTarget()
   }
 
   project(world: THREE.Vector3): { x: number; y: number } {
