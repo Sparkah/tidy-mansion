@@ -287,7 +287,14 @@ export class WashableStain {
    * Scrub at UV coordinate (u, v in [0, 1]) using a soft radial eraser brush.
    * Returns `{ delta, justFinished, progress }`.
    */
-  scrubAt(u: number, v: number, dt: number, power = CONFIG.tools.scrubPower): {
+  scrubAt(
+    u: number,
+    v: number,
+    dt: number,
+    power = CONFIG.tools.scrubPower,
+    areaScale = 1,
+    autoFinishThreshold = CONFIG.tools.stainAutoFinish,
+  ): {
     delta: number
     justFinished: boolean
     progress: number
@@ -296,22 +303,22 @@ export class WashableStain {
 
     const cx = THREE.MathUtils.clamp(u, 0, 1) * TEX_SIZE
     const cy = (1 - THREE.MathUtils.clamp(v, 0, 1)) * TEX_SIZE
-    const brushRadius = (32 + Math.min(18, dt * 180)) * Math.sqrt(Math.max(0.4, power))
+    const brushRadius = (34 + Math.min(18, dt * 180)) * Math.sqrt(Math.max(0.4, power)) * Math.max(0.8, areaScale)
     const strength = Math.min(0.98, dt * 5.6 * power)
 
     const ctx = this.ctx
     ctx.save()
     ctx.globalCompositeOperation = 'destination-out'
-    const grad = ctx.createRadialGradient(cx, cy, brushRadius * 0.3, cx, cy, brushRadius)
+    const grad = ctx.createRadialGradient(cx, cy, brushRadius * 0.36, cx, cy, brushRadius)
     grad.addColorStop(0, `rgba(0,0,0,${strength})`)
-    grad.addColorStop(0.7, `rgba(0,0,0,${strength * 0.72})`)
+    grad.addColorStop(0.74, `rgba(0,0,0,${strength * 0.78})`)
     grad.addColorStop(1, 'rgba(0,0,0,0)')
     ctx.fillStyle = grad
     ctx.beginPath()
     ctx.arc(cx, cy, brushRadius, 0, Math.PI * 2)
     ctx.fill()
     // Gentle detergent soak so stubborn edge specks dissolve cleanly while wiping
-    ctx.fillStyle = `rgba(0,0,0,${Math.min(0.22, dt * 0.28 * power)})`
+    ctx.fillStyle = `rgba(0,0,0,${Math.min(0.32, dt * 0.34 * power * areaScale)})`
     ctx.fillRect(0, 0, TEX_SIZE, TEX_SIZE)
     ctx.restore()
 
@@ -320,9 +327,10 @@ export class WashableStain {
     const prev = this._progress
     const remaining = this.countDirtyPixels()
     const rawClean = 1 - remaining / this.initialDirtyPixels
-    this._progress = THREE.MathUtils.clamp(rawClean / CONFIG.tools.stainAutoFinish, 0, 1)
+    const finishAt = THREE.MathUtils.clamp(autoFinishThreshold, 0.55, 0.96)
+    this._progress = THREE.MathUtils.clamp(rawClean / finishAt, 0, 1)
 
-    if (rawClean >= CONFIG.tools.stainAutoFinish) {
+    if (rawClean >= finishAt) {
       this.finishClean()
       return { delta: 1 - prev, justFinished: true, progress: 1 }
     }

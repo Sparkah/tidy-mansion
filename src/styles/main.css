@@ -214,6 +214,32 @@ kbd {
 .reticle.is-targeted { transform: translate(-50%, -50%) scale(1.28); border-color: var(--teal); }
 .reticle.is-targeted i { background: var(--teal); }
 .reticle.is-wrong { border-color: var(--gold); }
+.reticle.is-cam-wide {
+  width: 86px;
+  height: 86px;
+  border: 2.5px dashed rgba(94, 232, 222, 0.72);
+  background: radial-gradient(circle, rgba(94, 232, 222, 0.14) 0%, rgba(94, 232, 222, 0.04) 68%, transparent 100%);
+  box-shadow: 0 0 22px rgba(94, 232, 222, 0.25);
+}
+.reticle.is-cam-wide i {
+  width: 7px;
+  height: 7px;
+  background: var(--gold);
+  box-shadow: 0 0 8px rgba(255, 212, 100, 0.85);
+}
+.reticle.is-cam-wide.is-targeted {
+  transform: translate(-50%, -50%) scale(1.08);
+  border-style: solid;
+  border-color: var(--teal);
+  background: radial-gradient(circle, rgba(94, 232, 222, 0.22) 0%, rgba(94, 232, 222, 0.06) 72%, transparent 100%);
+}
+.reticle.is-cam-wide.is-cam-acting {
+  transform: translate(-50%, -50%) scale(1.16);
+  border-style: solid;
+  border-color: #7ce696;
+  background: radial-gradient(circle, rgba(124, 230, 150, 0.28) 0%, rgba(255, 212, 100, 0.08) 72%, transparent 100%);
+  box-shadow: 0 0 28px rgba(124, 230, 150, 0.55);
+}
 
 .hand-reticle {
   position: absolute;
@@ -413,6 +439,14 @@ kbd {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 5px;
+}
+.cam-chip-head {
+  grid-column: 1 / -1;
+}
+.cam-chip-wink.is-active {
+  background: rgba(94, 232, 222, 0.26);
+  border-color: var(--teal);
+  color: #e6fffe;
 }
 .cam-chip {
   padding: 4px 6px;

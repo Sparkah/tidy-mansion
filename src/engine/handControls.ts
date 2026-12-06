@@ -1,34 +1,29 @@
 import type { CleaningTool } from '../game/rooms'
 
 /**
- * Free, 100% on-device Webcam Hand + Face Controls powered by `@mediapipe/tasks-vision`.
+ * Free, 100% on-device Webcam Face (+ optional Hand) Controls powered by `@mediapipe/tasks-vision`.
  * Dynamically loaded ONLY when the player enables Cam Controls so boot stays fast
  * and existing WASD + Mouse controls always remain active.
  *
- * Hand Gestures (MediaPipe HandLandmarker):
- *   - 1 Finger  -> [1] Wipes & Spray
- *   - 2 Fingers -> [2] Cordless Hoover
- *   - 3 Fingers -> [3] Trash Bag
- *   - 4 Fingers -> [4] Hands (Pop bubbles, pick up props, fix items)
- *   - 5 Fingers (held still) -> Dirt Sense highlight pulse
- *   - Wave Open Hand -> Air-Scrub stains
- *   - Pinch (Thumb + Index) -> Exact-Bubble Pop / Grab / Place / Bag / Fix / Hold to Scrub or Hoover
- *   - Closed Fist -> Hold to Hoover
+ * Face Controls (MediaPipe FaceLandmarker — Primary, Rock-Solid):
+ *   - Left Eye Wink  -> Previous Tool (ignores natural both-eyes blinks!)
+ *   - Right Eye Wink -> Next Tool (ignores natural both-eyes blinks!)
+ *   - Open Mouth     -> Use Active Tool (large scrub/hoover/bag area); Close Mouth -> Stop immediately!
+ *   - Turn / Tilt Head (Left/Right/Up/Down with neutral deadzone + [R] Center) -> Rotate Camera Look
  *
- * Face Controls (MediaPipe FaceLandmarker):
- *   - Open Mouth -> Use Active Tool (spray/scrub, hoover, bag trash, grab/place, pop exact bubble); Close Mouth -> Stop!
- *   - Turn / Tilt Head (with neutral deadzone + Center Head calibration) -> Rotate Camera Look
+ * Optional Hand Gestures (only active if player switches to Finger Pop or Hybrid mode):
+ *   - Pinch (Thumb + Index) -> Exact-Bubble Pop / Grab / Place
+ *   - Wave Open Hand -> Air-Scrub stains
  */
 
 export type HandControlMode = 'air' | 'finger' | 'hybrid'
 
 export type HandGesture =
   | 'none'
-  | 'fingers_1'
-  | 'fingers_2'
-  | 'fingers_3'
-  | 'fingers_4'
-  | 'fingers_5'
+  | 'face_ready'
+  | 'wink_left'
+  | 'wink_right'
+  | 'mouth_use'
   | 'scrub_wave'
   | 'pinch'
   | 'fist'
@@ -42,7 +37,7 @@ export type HandFrameState = {
   mode: HandControlMode
   errorMessage: string | null
 
-  // Hand tracking
+  // Optional Hand tracking (Finger Pop / Hybrid modes)
   handVisible: boolean
   fingerCount: number
   /** Normalized screen position (0..1 left->right, 0..1 top->bottom), mirrored naturally. */
@@ -60,14 +55,14 @@ export type HandFrameState = {
   scrubbing: boolean
   /** True while holding a closed fist (Hoover suction). */
   hoovering: boolean
-  /** Rising-edge tool switch when holding 1, 2, 3, or 4 fingers steady. */
+  /** Legacy direct tool select (kept null in webcam mode; eye winks cycle tools reliably). */
   justSelectedTool: CleaningTool | null
-  /** True on rising edge of 5-finger hold (Dirt Sense). */
+  /** True on rising edge of Dirt Sense gesture. */
   justTriggeredSense: boolean
   /** 0..1 wave speed intensity for scrubbing power. */
   waveIntensity: number
 
-  // Face tracking (Mouth-Walk + Head-Rotation Look)
+  // Face tracking (Eye-Wink Tool Switch + Mouth-Open Tool Use + Head-Rotation Look)
   faceReady: boolean
   faceVisible: boolean
   headLookEnabled: boolean
@@ -76,11 +71,19 @@ export type HandFrameState = {
   justOpenedMouth: boolean
   /** 0..1 normalized mouth openness. */
   mouthOpenness: number
+  /** 0..1 anatomical left-eye closure score. */
+  leftEyeClosed: number
+  /** 0..1 anatomical right-eye closure score. */
+  rightEyeClosed: number
+  /** Rising-edge tool switch from intentional single-eye wink: -1 = Left Wink (Prev), +1 = Right Wink (Next). */
+  justWinkedToolDelta: -1 | 0 | 1
+  /** Human-readable eye wink indicator ('Ready', 'Left ←', 'Right →', 'Blink'). */
+  winkLabel: string
   /** -1 (turn left) to +1 (turn right) head yaw rotation outside neutral deadzone. */
   headTurnYaw: number
   /** -1 (look up) to +1 (look down) head pitch rotation outside neutral deadzone. */
   headTurnPitch: number
-  /** Human-readable head direction label ('Center', 'Left', 'Right', 'Up', 'Down'). */
+  /** Human-readable head direction label ('● Center', '◀ Turn Left', 'Turn Right ▶', '▲ Look Up', '▼ Look Down'). */
   headLabel: string
 }
 
@@ -102,13 +105,6 @@ const HAND_BONES: readonly [number, number][] = [
   [0, 17],
 ]
 
-export const FINGER_TOOL_MAP: Record<number, CleaningTool> = {
-  1: 'wipes',
-  2: 'hoover',
-  3: 'trash',
-  4: 'hands',
-}
-
 export const TOOL_FRIENDLY_NAME: Record<CleaningTool, string> = {
   wipes: 'Wipes',
   hoover: 'Hoover',
@@ -118,16 +114,14 @@ export const TOOL_FRIENDLY_NAME: Record<CleaningTool, string> = {
 
 export function gestureDisplayName(g: HandGesture): string {
   switch (g) {
-    case 'fingers_1':
-      return '1 Finger -> Wipes'
-    case 'fingers_2':
-      return '2 Fingers -> Hoover'
-    case 'fingers_3':
-      return '3 Fingers -> Trash Bag'
-    case 'fingers_4':
-      return '4 Fingers -> Hands'
-    case 'fingers_5':
-      return '5 Fingers -> Dirt Sense'
+    case 'face_ready':
+      return 'Face Cam Active'
+    case 'wink_left':
+      return 'Left Wink -> Prev Tool'
+    case 'wink_right':
+      return 'Right Wink -> Next Tool'
+    case 'mouth_use':
+      return 'Open Mouth -> Using Tool'
     case 'scrub_wave':
       return 'Wave Hand -> Scrub'
     case 'pinch':
@@ -137,7 +131,7 @@ export function gestureDisplayName(g: HandGesture): string {
     case 'point':
       return 'Fingertip Aim'
     default:
-      return 'Show Hand / Face'
+      return 'Look at Camera'
   }
 }
 
@@ -145,16 +139,21 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v
 }
 
+function dist2(a: Landmark, b: Landmark): number {
+  return Math.hypot(a.x - b.x, a.y - b.y)
+}
+
 function applyDeadzone(delta: number, deadzone: number, maxRange: number): number {
   const abs = Math.abs(delta)
   if (abs <= deadzone) return 0
   const norm = Math.min(1, (abs - deadzone) / Math.max(0.01, maxRange - deadzone))
-  // Smooth quadratic ramp near deadzone so slight head movements feel gentle and precise
+  // Smooth quadratic ramp near deadzone so small head aim adjustments feel steady and controllable
   return Math.sign(delta) * (norm * 0.55 + norm * norm * 0.45)
 }
 
 export class HandController {
-  mode: HandControlMode = 'hybrid'
+  /** Default to 'air' (Face Aim) so center head-aim + eye winks + open mouth work cleanly without accidental hand interference. */
+  mode: HandControlMode = 'air'
   status: HandStatus = 'off'
   errorMessage: string | null = null
 
@@ -186,18 +185,21 @@ export class HandController {
   private prevTipZ = 0
   private waveEnergy = 0
   private wasPinching = false
-  private senseEdgeCooldown = 0
   private pokeCooldown = 0
 
-  // Finger-count debounce so fleeting hand transitions never jitter tools
-  private pendingFingers = -1
-  private pendingFingerTimer = 0
-  private lastEmittedToolFingers = -1
-  private fiveHoldTimer = 0
-
-  // Face smoothing & auto-calibration
+  // Face smoothing, wink debounce & natural-blink guard
   private smoothMouth = 0
   private mouthWasOpen = false
+  private smoothLeftBlink = 0
+  private smoothRightBlink = 0
+  private leftWinkHold = 0
+  private rightWinkHold = 0
+  private winkCooldown = 0
+  private bothBlinkGuard = 0
+  private winkDisplayTimer = 0
+  private winkDisplayText = 'Ready'
+
+  // Head look smoothing & auto-calibration
   private smoothRawYaw = 0
   private smoothRawPitch = 0
   private baseHeadYaw = 0
@@ -212,7 +214,7 @@ export class HandController {
   readonly state: HandFrameState = {
     enabled: false,
     status: 'off',
-    mode: 'hybrid',
+    mode: 'air',
     errorMessage: null,
     handVisible: false,
     fingerCount: 0,
@@ -236,9 +238,13 @@ export class HandController {
     mouthOpen: false,
     justOpenedMouth: false,
     mouthOpenness: 0,
+    leftEyeClosed: 0,
+    rightEyeClosed: 0,
+    justWinkedToolDelta: 0,
+    winkLabel: 'Ready',
     headTurnYaw: 0,
     headTurnPitch: 0,
-    headLabel: 'Center',
+    headLabel: '● Center',
   }
 
   attachPreviewCanvas(canvas: HTMLCanvasElement | null): void {
@@ -302,25 +308,10 @@ export class HandController {
       await video.play()
       this.video = video
 
-      this.state.gestureLabel = 'Loading Hand + Face AI...'
-      if (!this.handLandmarker || !this.faceLandmarker) {
+      this.state.gestureLabel = 'Loading Face AI...'
+      if (!this.faceLandmarker || !this.handLandmarker) {
         const vision = await import('@mediapipe/tasks-vision')
         const fileset = await vision.FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_URL)
-
-        const loadHand = async () => {
-          if (this.handLandmarker) return this.handLandmarker
-          const opts = (delegate: 'GPU' | 'CPU') => ({
-            baseOptions: { modelAssetPath: HAND_MODEL_URL, delegate },
-            runningMode: 'VIDEO' as const,
-            numHands: 1,
-            minHandDetectionConfidence: 0.52,
-            minHandPresenceConfidence: 0.52,
-            minTrackingConfidence: 0.48,
-          })
-          return vision.HandLandmarker.createFromOptions(fileset, opts('GPU')).catch(() =>
-            vision.HandLandmarker.createFromOptions(fileset, opts('CPU')),
-          )
-        }
 
         const loadFace = async () => {
           if (this.faceLandmarker) return this.faceLandmarker
@@ -339,14 +330,31 @@ export class HandController {
           )
         }
 
-        const [handRes, faceRes] = await Promise.allSettled([loadHand(), loadFace()])
-        if (handRes.status === 'fulfilled') this.handLandmarker = handRes.value
+        const loadHand = async () => {
+          if (this.handLandmarker) return this.handLandmarker
+          const opts = (delegate: 'GPU' | 'CPU') => ({
+            baseOptions: { modelAssetPath: HAND_MODEL_URL, delegate },
+            runningMode: 'VIDEO' as const,
+            numHands: 1,
+            minHandDetectionConfidence: 0.55,
+            minHandPresenceConfidence: 0.55,
+            minTrackingConfidence: 0.5,
+          })
+          return vision.HandLandmarker.createFromOptions(fileset, opts('GPU')).catch(() =>
+            vision.HandLandmarker.createFromOptions(fileset, opts('CPU')),
+          )
+        }
+
+        const [faceRes, handRes] = await Promise.allSettled([loadFace(), loadHand()])
         if (faceRes.status === 'fulfilled') {
           this.faceLandmarker = faceRes.value
           this.state.faceReady = true
         }
-        if (!this.handLandmarker && !this.faceLandmarker) {
-          throw new Error('Could not initialize MediaPipe Hand or Face tracking.')
+        if (handRes.status === 'fulfilled') {
+          this.handLandmarker = handRes.value
+        }
+        if (!this.faceLandmarker && !this.handLandmarker) {
+          throw new Error('Could not initialize MediaPipe Face or Hand tracking.')
         }
       } else {
         this.state.faceReady = Boolean(this.faceLandmarker)
@@ -354,12 +362,15 @@ export class HandController {
 
       this.status = 'active'
       this.state.status = 'active'
-      this.state.gestureLabel = 'Show Hand / Face'
+      this.state.gestureLabel = 'Face Cam Active'
       this.lastVideoTime = -1
       this.headCalibSamples = 0
       this.headCalibSumYaw = 0
       this.headCalibSumPitch = 0
-      this.lastEmittedToolFingers = -1
+      this.leftWinkHold = 0
+      this.rightWinkHold = 0
+      this.winkCooldown = 0.4
+      this.bothBlinkGuard = 0
       return { ok: true }
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : String(err)
@@ -397,10 +408,14 @@ export class HandController {
     this.wasPinching = false
     this.mouthWasOpen = false
     this.waveEnergy = 0
-    this.pendingFingers = -1
-    this.pendingFingerTimer = 0
-    this.lastEmittedToolFingers = -1
-    this.fiveHoldTimer = 0
+    this.smoothLeftBlink = 0
+    this.smoothRightBlink = 0
+    this.leftWinkHold = 0
+    this.rightWinkHold = 0
+    this.winkCooldown = 0
+    this.bothBlinkGuard = 0
+    this.winkDisplayTimer = 0
+    this.winkDisplayText = 'Ready'
 
     Object.assign(this.state, {
       enabled: false,
@@ -422,9 +437,13 @@ export class HandController {
       mouthOpen: false,
       justOpenedMouth: false,
       mouthOpenness: 0,
+      leftEyeClosed: 0,
+      rightEyeClosed: 0,
+      justWinkedToolDelta: 0,
+      winkLabel: 'Ready',
       headTurnYaw: 0,
       headTurnPitch: 0,
-      headLabel: 'Center',
+      headLabel: '● Center',
     })
 
     if (this.previewCtx && this.previewCanvas) {
@@ -432,7 +451,7 @@ export class HandController {
     }
   }
 
-  /** Inject synthetic hand + face state (for automated Playwright verification without a physical webcam). */
+  /** Inject synthetic face + hand state (for automated Playwright verification without a physical webcam). */
   setSimulatedHand(patch: Partial<HandFrameState> | null): void {
     this.syntheticOverride = patch
     if (patch) {
@@ -446,14 +465,19 @@ export class HandController {
     }
   }
 
-  /** Step hand + face tracking once per simulation step (called from Game.step). */
+  /** Step face (+ optional hand) tracking once per simulation step (called from Game.step). */
   update(dt: number): HandFrameState {
-    this.senseEdgeCooldown = Math.max(0, this.senseEdgeCooldown - dt)
     this.pokeCooldown = Math.max(0, this.pokeCooldown - dt)
+    this.winkCooldown = Math.max(0, this.winkCooldown - dt)
+    this.bothBlinkGuard = Math.max(0, this.bothBlinkGuard - dt)
+    this.winkDisplayTimer = Math.max(0, this.winkDisplayTimer - dt)
+    if (this.winkDisplayTimer <= 0) this.winkDisplayText = 'Ready'
+
     this.state.justPinched = false
     this.state.justSelectedTool = null
     this.state.justTriggeredSense = false
     this.state.justOpenedMouth = false
+    this.state.justWinkedToolDelta = 0
     this.state.mode = this.mode
 
     if (this.syntheticOverride) {
@@ -461,18 +485,15 @@ export class HandController {
       const cx = ov.cursorX ?? this.state.cursorX
       const cy = ov.cursorY ?? this.state.cursorY
       const pinchingNow = Boolean(ov.pinching)
-      const fingers = ov.fingerCount ?? 0
       this.state.enabled = true
       this.state.status = 'active'
       this.state.faceReady = true
-      this.state.handVisible = ov.handVisible ?? true
-      this.state.fingerCount = fingers
+      this.state.handVisible = ov.handVisible ?? false
+      this.state.fingerCount = ov.fingerCount ?? 0
       this.state.cursorX = cx
       this.state.cursorY = cy
       this.state.ndcX = cx * 2 - 1
       this.state.ndcY = -(cy * 2 - 1)
-      this.state.gesture = ov.gesture ?? (pinchingNow ? 'pinch' : fingers >= 1 && fingers <= 5 ? (`fingers_${fingers}` as HandGesture) : 'point')
-      this.state.gestureLabel = ov.gestureLabel ?? gestureDisplayName(this.state.gesture)
       this.state.pinching = pinchingNow
       this.state.justPinched = ov.justPinched ?? (pinchingNow && !this.wasPinching)
       this.state.scrubbing = Boolean(ov.scrubbing)
@@ -481,13 +502,32 @@ export class HandController {
       this.state.justTriggeredSense = Boolean(ov.justTriggeredSense)
       this.state.waveIntensity = ov.waveIntensity ?? (ov.scrubbing ? 0.85 : 0)
 
-      // Simulated Face Controls (Mouth Walk + Head Rotation)
+      // Simulated Face Controls (Left/Right Eye Wink + Mouth Open Use Tool + Head Rotation)
       this.state.faceVisible = ov.faceVisible ?? false
       const mouthNow = Boolean(ov.mouthOpen)
       this.state.mouthOpen = mouthNow
       this.state.justOpenedMouth = ov.justOpenedMouth ?? (mouthNow && !this.mouthWasOpen)
-      this.state.mouthOpenness = ov.mouthOpenness ?? (this.state.mouthOpen ? 0.65 : 0.05)
+      this.state.mouthOpenness = ov.mouthOpenness ?? (this.state.mouthOpen ? 0.68 : 0.04)
       this.mouthWasOpen = mouthNow
+
+      const leftBlink = ov.leftEyeClosed ?? 0
+      const rightBlink = ov.rightEyeClosed ?? 0
+      this.state.leftEyeClosed = leftBlink
+      this.state.rightEyeClosed = rightBlink
+      if (ov.justWinkedToolDelta !== undefined) {
+        this.state.justWinkedToolDelta = ov.justWinkedToolDelta
+        if (ov.justWinkedToolDelta === -1) {
+          this.winkDisplayText = 'Left ←'
+          this.winkDisplayTimer = 0.65
+        } else if (ov.justWinkedToolDelta === 1) {
+          this.winkDisplayText = 'Right →'
+          this.winkDisplayTimer = 0.65
+        }
+      } else if (this.state.faceVisible) {
+        this.evaluateEyeWink(leftBlink, rightBlink, dt)
+      }
+      this.state.winkLabel = ov.winkLabel ?? this.winkDisplayText
+
       this.state.headTurnYaw = this.state.headLookEnabled ? (ov.headTurnYaw ?? 0) : 0
       this.state.headTurnPitch = this.state.headLookEnabled ? (ov.headTurnPitch ?? 0) : 0
       this.state.headLabel =
@@ -495,14 +535,32 @@ export class HandController {
         (!this.state.headLookEnabled
           ? 'Off'
           : this.state.headTurnYaw < -0.15
-            ? 'Left'
+            ? '◀ Turn Left'
             : this.state.headTurnYaw > 0.15
-              ? 'Right'
+              ? 'Turn Right ▶'
               : this.state.headTurnPitch < -0.15
-                ? 'Up'
+                ? '▲ Look Up'
                 : this.state.headTurnPitch > 0.15
-                  ? 'Down'
-                  : 'Center')
+                  ? '▼ Look Down'
+                  : '● Center')
+
+      const g: HandGesture =
+        ov.gesture ??
+        (pinchingNow
+          ? 'pinch'
+          : this.state.justWinkedToolDelta === -1
+            ? 'wink_left'
+            : this.state.justWinkedToolDelta === 1
+              ? 'wink_right'
+              : this.state.mouthOpen
+                ? 'mouth_use'
+                : this.state.handVisible
+                  ? 'point'
+                  : this.state.faceVisible
+                    ? 'face_ready'
+                    : 'none')
+      this.state.gesture = g
+      this.state.gestureLabel = ov.gestureLabel ?? gestureDisplayName(g)
 
       this.wasPinching = pinchingNow
       this.drawPreview(null, null)
@@ -517,27 +575,51 @@ export class HandController {
       this.lastVideoTime = this.video.currentTime
       const nowMs = performance.now()
 
-      if (this.handLandmarker) {
+      if (this.faceLandmarker) {
         try {
-          const handRes = this.handLandmarker.detectForVideo(this.video, nowMs)
+          const faceRes = this.faceLandmarker.detectForVideo(this.video, nowMs)
+          const flm = faceRes.faceLandmarks?.[0] ?? null
+          const blend = faceRes.faceBlendshapes?.[0]?.categories ?? null
+          this.lastFaceLandmarks = flm
+          this.processFaceLandmarks(flm, blend, dt)
+        } catch {
+          // Skip transient face frame error
+        }
+      }
+
+      // Only run optional Hand tracking when Finger Pop or Hybrid mode is selected (saves CPU & avoids noise in Face Aim mode!)
+      if (this.handLandmarker && this.mode !== 'air') {
+        try {
+          const handRes = this.handLandmarker.detectForVideo(this.video, nowMs + 1)
           const lm = handRes.landmarks?.[0] ?? null
           this.lastHandLandmarks = lm
           this.processHandLandmarks(lm, dt)
         } catch {
           // Skip transient camera frame error
         }
+      } else {
+        this.lastHandLandmarks = null
+        this.state.handVisible = false
+        this.state.pinching = false
+        this.state.scrubbing = false
+        this.state.hoovering = false
+        this.wasPinching = false
       }
 
-      if (this.faceLandmarker) {
-        try {
-          const faceRes = this.faceLandmarker.detectForVideo(this.video, nowMs + 1)
-          const flm = faceRes.faceLandmarks?.[0] ?? null
-          const blend = faceRes.faceBlendshapes?.[0]?.categories ?? null
-          this.lastFaceLandmarks = flm
-          this.processFaceLandmarks(flm, blend)
-        } catch {
-          // Skip transient face frame error
+      // Update unified primary status label cleanly
+      if (!this.state.handVisible) {
+        if (this.winkDisplayTimer > 0 && this.winkDisplayText === 'Left ←') {
+          this.state.gesture = 'wink_left'
+        } else if (this.winkDisplayTimer > 0 && this.winkDisplayText === 'Right →') {
+          this.state.gesture = 'wink_right'
+        } else if (this.state.faceVisible && this.state.mouthOpen) {
+          this.state.gesture = 'mouth_use'
+        } else if (this.state.faceVisible) {
+          this.state.gesture = 'face_ready'
+        } else {
+          this.state.gesture = 'none'
         }
+        this.state.gestureLabel = gestureDisplayName(this.state.gesture)
       }
 
       this.drawPreview(this.lastHandLandmarks, this.lastFaceLandmarks)
@@ -546,20 +628,66 @@ export class HandController {
     return this.state
   }
 
+  /**
+   * Evaluate intentional single-eye wink vs natural both-eyes blink.
+   * - Both eyes closed simultaneously -> natural blink (ignored + 0.22s guard against staggered reopening)
+   * - Left eye closed while right eye stays open for >= 0.085s -> Previous Tool (-1)
+   * - Right eye closed while left eye stays open for >= 0.085s -> Next Tool (+1)
+   */
+  private evaluateEyeWink(leftClosed: number, rightClosed: number, dt: number): void {
+    const bothClosed = leftClosed >= 0.42 && rightClosed >= 0.42
+    if (bothClosed) {
+      this.leftWinkHold = 0
+      this.rightWinkHold = 0
+      this.bothBlinkGuard = 0.22
+      if (this.winkDisplayTimer <= 0) this.winkDisplayText = 'Blink'
+      return
+    }
+
+    if (this.bothBlinkGuard > 0 || this.winkCooldown > 0) {
+      this.leftWinkHold = 0
+      this.rightWinkHold = 0
+      return
+    }
+
+    const leftWinking = leftClosed >= 0.46 && rightClosed <= 0.30 && leftClosed - rightClosed >= 0.2
+    const rightWinking = rightClosed >= 0.46 && leftClosed <= 0.30 && rightClosed - leftClosed >= 0.2
+
+    if (leftWinking) {
+      this.leftWinkHold += dt
+      this.rightWinkHold = 0
+      if (this.leftWinkHold >= 0.085) {
+        this.state.justWinkedToolDelta = -1
+        this.winkCooldown = 0.56
+        this.leftWinkHold = 0
+        this.winkDisplayText = 'Left ←'
+        this.winkDisplayTimer = 0.7
+      }
+    } else if (rightWinking) {
+      this.rightWinkHold += dt
+      this.leftWinkHold = 0
+      if (this.rightWinkHold >= 0.085) {
+        this.state.justWinkedToolDelta = 1
+        this.winkCooldown = 0.56
+        this.rightWinkHold = 0
+        this.winkDisplayText = 'Right →'
+        this.winkDisplayTimer = 0.7
+      }
+    } else {
+      this.leftWinkHold = Math.max(0, this.leftWinkHold - dt * 2.5)
+      this.rightWinkHold = Math.max(0, this.rightWinkHold - dt * 2.5)
+    }
+  }
+
   private processHandLandmarks(lm: Landmark[] | null, dt: number): void {
     if (!lm || lm.length < 21) {
       this.state.handVisible = false
       this.state.fingerCount = 0
-      this.state.gesture = 'none'
-      this.state.gestureLabel = this.state.faceVisible ? 'Face Active · Show Hand' : 'Show Hand / Face'
       this.state.pinching = false
       this.state.scrubbing = false
       this.state.hoovering = false
       this.state.waveIntensity = 0
       this.wasPinching = false
-      this.pendingFingers = -1
-      this.pendingFingerTimer = 0
-      this.fiveHoldTimer = 0
       this.waveEnergy = Math.max(0, this.waveEnergy - dt * 4)
       return
     }
@@ -568,7 +696,6 @@ export class HandController {
 
     const wrist = lm[0]
     const thumbTip = lm[4]
-    const indexMcp = lm[5]
     const indexPip = lm[6]
     const indexTip = lm[8]
     const middleMcp = lm[9]
@@ -576,7 +703,6 @@ export class HandController {
     const middleTip = lm[12]
     const ringPip = lm[14]
     const ringTip = lm[16]
-    const pinkyMcp = lm[17]
     const pinkyPip = lm[18]
     const pinkyTip = lm[20]
 
@@ -591,10 +717,9 @@ export class HandController {
     this.state.ndcX = this.smoothX * 2 - 1
     this.state.ndcY = -(this.smoothY * 2 - 1)
 
-    const dist2 = (a: Landmark, b: Landmark) => Math.hypot(a.x - b.x, a.y - b.y)
     const palmSize = Math.max(0.055, dist2(wrist, middleMcp))
 
-    // Palm motion speed for open-hand air-scrub waving
+    // Palm motion speed for optional open-hand wave scrubbing
     const palmX = 1 - middleMcp.x
     const palmY = middleMcp.y
     const safeDt = Math.max(0.012, dt)
@@ -602,16 +727,13 @@ export class HandController {
     this.prevPalmX = palmX
     this.prevPalmY = palmY
 
-    // Robust finger extension check (wrist-distance ratio + upward check works across slight wrist angles)
     const isExtended = (tip: Landmark, pip: Landmark) =>
       dist2(tip, wrist) > dist2(pip, wrist) * 1.1 && tip.y < pip.y + palmSize * 0.08
-
     const indexUp = isExtended(indexTip, indexPip)
     const middleUp = isExtended(middleTip, middlePip)
     const ringUp = isExtended(ringTip, ringPip)
     const pinkyUp = isExtended(pinkyTip, pinkyPip)
-    const thumbUp =
-      dist2(thumbTip, pinkyMcp) > dist2(indexMcp, pinkyMcp) * 1.16 && dist2(thumbTip, indexMcp) > palmSize * 0.44
+    const nonThumbCount = Number(indexUp) + Number(middleUp) + Number(ringUp) + Number(pinkyUp)
 
     // Pinch detection (Thumb + Index tips close together)
     const pinchDist = dist2(thumbTip, indexTip)
@@ -630,100 +752,49 @@ export class HandController {
       tipZDelta > 0.042
     if (pokedForward) this.pokeCooldown = 0.28
 
-    // Count raised fingers (0..5)
-    const nonThumbCount = Number(indexUp) + Number(middleUp) + Number(ringUp) + Number(pinkyUp)
-    const fingerCount = nonThumbCount + Number(thumbUp)
-    this.state.fingerCount = pinchingNow ? 0 : fingerCount
-
-    const isFist = nonThumbCount === 0 && !thumbUp && !pinchingNow
-    const isFiveOpen = nonThumbCount === 4 && thumbUp && !pinchingNow
-
-    // Open-hand wave energy for scrubbing stains
-    if (nonThumbCount >= 4 && !pinchingNow) {
-      const targetWave = palmSpeed > 0.34 ? Math.min(1, (palmSpeed - 0.22) / 1.35) : 0
+    // Optional open-hand wave scrubbing (only in Hybrid mode)
+    if (this.mode === 'hybrid' && nonThumbCount >= 4 && !pinchingNow) {
+      const targetWave = palmSpeed > 0.36 ? Math.min(1, (palmSpeed - 0.22) / 1.35) : 0
       this.waveEnergy = Math.max(targetWave, this.waveEnergy - dt * 2.4)
     } else {
       this.waveEnergy = Math.max(0, this.waveEnergy - dt * 4.5)
     }
 
-    const scrubbing = (this.mode === 'air' || this.mode === 'hybrid') && nonThumbCount >= 4 && this.waveEnergy > 0.16
-    const hoovering = (this.mode === 'air' || this.mode === 'hybrid') && isFist
+    const scrubbing = this.mode === 'hybrid' && nonThumbCount >= 4 && this.waveEnergy > 0.18
+    const gesture: HandGesture = pinchingNow || pokedForward ? 'pinch' : scrubbing ? 'scrub_wave' : 'point'
 
-    // 1..4 Raised Fingers -> Select Tool (debounced 0.20s so rapid waving/pinching never jitters!)
-    // Use non-thumb count for 1..4 if thumb is slightly out during 1/2/3 gestures, while 5 full spread triggers Sense.
-    let toolFingerCount = 0
-    if (!pinchingNow && !scrubbing) {
-      if (isFiveOpen) {
-        toolFingerCount = 5
-      } else if (nonThumbCount >= 1 && nonThumbCount <= 4) {
-        toolFingerCount = nonThumbCount
-      }
-    }
-
-    if (toolFingerCount >= 1 && toolFingerCount <= 4 && palmSpeed < 0.7) {
-      if (this.pendingFingers === toolFingerCount) {
-        this.pendingFingerTimer += dt
-        if (this.pendingFingerTimer >= 0.2 && this.lastEmittedToolFingers !== toolFingerCount) {
-          this.state.justSelectedTool = FINGER_TOOL_MAP[toolFingerCount]
-          this.lastEmittedToolFingers = toolFingerCount
-        }
-      } else {
-        this.pendingFingers = toolFingerCount
-        this.pendingFingerTimer = 0
-      }
-      this.fiveHoldTimer = 0
-    } else if (toolFingerCount === 5 && palmSpeed < 0.28) {
-      this.pendingFingers = -1
-      this.pendingFingerTimer = 0
-      this.fiveHoldTimer += dt
-      if (this.fiveHoldTimer >= 0.5 && this.senseEdgeCooldown <= 0) {
-        this.state.justTriggeredSense = true
-        this.senseEdgeCooldown = 2.4
-        this.fiveHoldTimer = 0
-      }
-    } else {
-      this.pendingFingers = -1
-      this.pendingFingerTimer = 0
-      this.fiveHoldTimer = 0
-    }
-
-    let gesture: HandGesture = 'point'
-    if (pinchingNow || pokedForward) gesture = 'pinch'
-    else if (scrubbing) gesture = 'scrub_wave'
-    else if (hoovering) gesture = 'fist'
-    else if (toolFingerCount === 5) gesture = 'fingers_5'
-    else if (toolFingerCount === 4) gesture = 'fingers_4'
-    else if (toolFingerCount === 3) gesture = 'fingers_3'
-    else if (toolFingerCount === 2) gesture = 'fingers_2'
-    else if (toolFingerCount === 1) gesture = 'fingers_1'
-
+    this.state.fingerCount = nonThumbCount
     this.state.gesture = gesture
     this.state.gestureLabel = gestureDisplayName(gesture)
     this.state.pinching = pinchingNow
     this.state.justPinched = (pinchingNow && !this.wasPinching) || pokedForward
     this.state.scrubbing = scrubbing
-    this.state.hoovering = hoovering
+    this.state.hoovering = false
     this.state.waveIntensity = this.waveEnergy
 
     this.wasPinching = pinchingNow
   }
 
-  private processFaceLandmarks(lm: Landmark[] | null, blendshapes: BlendshapeCategory[] | null): void {
+  private processFaceLandmarks(lm: Landmark[] | null, blendshapes: BlendshapeCategory[] | null, dt: number): void {
     if (!lm || lm.length < 455) {
       this.state.faceVisible = false
       this.state.mouthOpen = false
       this.state.justOpenedMouth = false
       this.state.mouthOpenness = 0
+      this.state.leftEyeClosed = 0
+      this.state.rightEyeClosed = 0
+      this.state.winkLabel = 'No Face'
       this.state.headTurnYaw = 0
       this.state.headTurnPitch = 0
       this.state.headLabel = this.state.headLookEnabled ? 'No Face' : 'Off'
       this.mouthWasOpen = false
+      this.leftWinkHold = 0
+      this.rightWinkHold = 0
       return
     }
 
     this.state.faceVisible = true
 
-    // 1. Mouth Open -> Walk Forward / Mouth Closed -> Stop!
     // 1. Mouth Open -> Use Active Tool / Mouth Closed -> Stop immediately!
     const upperLip = lm[13]
     const lowerLip = lm[14]
@@ -737,13 +808,37 @@ export class HandController {
     this.smoothMouth += (rawOpenness - this.smoothMouth) * 0.42
     this.state.mouthOpenness = this.smoothMouth
 
-    // Clean hysteresis: fires cleanly on open, stops IMMEDIATELY when closed
     const openNow = this.mouthWasOpen ? this.smoothMouth >= 0.16 : this.smoothMouth >= 0.27
     this.state.justOpenedMouth = openNow && !this.mouthWasOpen
     this.mouthWasOpen = openNow
     this.state.mouthOpen = openNow
 
-    // 2. Head Rotation -> Smooth Camera Yaw (Left/Right) & Pitch (Up/Down)
+    // 2. Left Eye Wink (Prev Tool) / Right Eye Wink (Next Tool) — ignores natural two-eye blinks!
+    // Anatomical Left Eye landmarks (362 inner, 263 outer, 386/385 upper, 374/380 lower)
+    const leftEyeWidth = Math.max(0.015, dist2(lm[263], lm[362]))
+    const leftEar = (dist2(lm[386], lm[374]) + dist2(lm[385], lm[380])) / (2 * leftEyeWidth)
+    const leftEarClosed = clamp((0.25 - leftEar) / 0.13, 0, 1)
+
+    // Anatomical Right Eye landmarks (33 outer, 133 inner, 159/160 upper, 145/144 lower)
+    const rightEyeWidth = Math.max(0.015, dist2(lm[33], lm[133]))
+    const rightEar = (dist2(lm[159], lm[145]) + dist2(lm[160], lm[144])) / (2 * rightEyeWidth)
+    const rightEarClosed = clamp((0.25 - rightEar) / 0.13, 0, 1)
+
+    const leftBlend = blendshapes?.find(c => c.categoryName === 'eyeBlinkLeft')?.score
+    const rightBlend = blendshapes?.find(c => c.categoryName === 'eyeBlinkRight')?.score
+
+    const leftRaw = leftBlend !== undefined ? leftBlend * 0.82 + leftEarClosed * 0.18 : leftEarClosed
+    const rightRaw = rightBlend !== undefined ? rightBlend * 0.82 + rightEarClosed * 0.18 : rightEarClosed
+
+    this.smoothLeftBlink += (leftRaw - this.smoothLeftBlink) * 0.58
+    this.smoothRightBlink += (rightRaw - this.smoothRightBlink) * 0.58
+    this.state.leftEyeClosed = this.smoothLeftBlink
+    this.state.rightEyeClosed = this.smoothRightBlink
+
+    this.evaluateEyeWink(this.smoothLeftBlink, this.smoothRightBlink, dt)
+    this.state.winkLabel = this.winkDisplayText
+
+    // 3. Head Rotation -> Smooth Camera Yaw (Left/Right) & Pitch (Up/Down)
     const nose = lm[1]
     const leftCheek = lm[234] // raw left side of camera frame (user's physical right ear/cheek)
     const rightCheek = lm[454] // raw right side of camera frame (user's physical left ear/cheek)
@@ -751,7 +846,7 @@ export class HandController {
     const midCheekX = (leftCheek.x + rightCheek.x) * 0.5
     const midFaceY = (forehead.y + chin.y) * 0.5
 
-    // Turning physical head LEFT moves nose toward raw RIGHT (+x), so negate to make -yaw = look left, +yaw = look right!
+    // Turning physical head LEFT moves nose toward raw RIGHT (+x), so negate for -yaw = left, +yaw = right
     const rawYaw = -((nose.x - midCheekX) / faceW) * 2.2
     const rawPitch = ((nose.y - midFaceY) / faceH) * 2.2
 
@@ -814,8 +909,30 @@ export class HandController {
       ctx.fillRect(0, 0, w, h)
     }
 
-    // Draw subtle face mouth + nose indicators on preview
+    // Draw live Eyes (wink feedback), Mouth (tool use), and Nose (head aim) overlays!
     if (faceLm && faceLm.length >= 455) {
+      const drawEye = (outer: Landmark, inner: Landmark, top: Landmark, bot: Landmark, closed: number, otherClosed: number) => {
+        const ex = (1 - (outer.x + inner.x) * 0.5) * w
+        const ey = ((top.y + bot.y) * 0.5) * h
+        const erx = Math.max(6, Math.abs(outer.x - inner.x) * w * 0.55)
+        const ery = Math.max(2.2, Math.abs(bot.y - top.y) * h * 0.75)
+        const isWinking = closed >= 0.46 && otherClosed <= 0.30
+        const isBoth = closed >= 0.42 && otherClosed >= 0.42
+        ctx.strokeStyle = isWinking ? '#ffd464' : isBoth ? 'rgba(180, 180, 200, 0.45)' : 'rgba(94, 232, 222, 0.65)'
+        ctx.lineWidth = isWinking ? 2.6 : 1.4
+        ctx.beginPath()
+        if (isWinking) {
+          ctx.moveTo(ex - erx, ey)
+          ctx.quadraticCurveTo(ex, ey + 4, ex + erx, ey)
+        } else {
+          ctx.ellipse(ex, ey, erx, ery, 0, 0, Math.PI * 2)
+        }
+        ctx.stroke()
+      }
+      // Left eye (user's left) and Right eye (user's right)
+      drawEye(faceLm[263], faceLm[362], faceLm[386], faceLm[374], this.state.leftEyeClosed, this.state.rightEyeClosed)
+      drawEye(faceLm[33], faceLm[133], faceLm[159], faceLm[145], this.state.rightEyeClosed, this.state.leftEyeClosed)
+
       const upper = faceLm[13]
       const lower = faceLm[14]
       const leftMouth = faceLm[61]
@@ -837,15 +954,9 @@ export class HandController {
       ctx.fill()
     }
 
-    // Draw Hand skeleton
+    // Draw optional Hand skeleton in Finger Pop / Hybrid modes
     if (handLm && handLm.length >= 21) {
-      ctx.strokeStyle = this.state.pinching
-        ? '#ffd464'
-        : this.state.scrubbing
-          ? '#7ce696'
-          : this.state.hoovering
-            ? '#ff90d1'
-            : '#5ee8de'
+      ctx.strokeStyle = this.state.pinching ? '#ffd464' : this.state.scrubbing ? '#7ce696' : '#5ee8de'
       ctx.lineWidth = 2
       ctx.beginPath()
       for (const [a, b] of HAND_BONES) {
@@ -853,7 +964,6 @@ export class HandController {
         ctx.lineTo((1 - handLm[b].x) * w, handLm[b].y * h)
       }
       ctx.stroke()
-
       for (let i = 0; i < handLm.length; i += 1) {
         const px = (1 - handLm[i].x) * w
         const py = handLm[i].y * h
@@ -876,18 +986,16 @@ export class HandController {
       ctx.fill()
     }
 
-    // Crisp top corner overlays: live finger badge (left) + mouth/head indicator (right)
-    if (this.state.handVisible) {
-      const tag = this.state.pinching ? 'PINCH' : this.state.fingerCount > 0 ? `${this.state.fingerCount}F` : 'FIST'
-      ctx.fillStyle = 'rgba(20, 14, 28, 0.78)'
-      ctx.fillRect(5, 5, 42, 18)
-      ctx.fillStyle = this.state.pinching ? '#ffd464' : '#5ee8de'
-      ctx.font = 'bold 11px sans-serif'
-      ctx.textAlign = 'center'
-      ctx.fillText(tag, 26, 18)
-    }
-
+    // Crisp top corner overlays: Eye Wink badge (left) + Mouth Tool Use badge (right)
     if (this.state.faceVisible) {
+      const winkActive = this.winkDisplayTimer > 0 && (this.winkDisplayText === 'Left ←' || this.winkDisplayText === 'Right →')
+      ctx.fillStyle = winkActive ? 'rgba(94, 232, 222, 0.92)' : 'rgba(20, 14, 28, 0.74)'
+      ctx.fillRect(5, 5, 62, 18)
+      ctx.fillStyle = winkActive ? '#121a14' : '#5ee8de'
+      ctx.font = 'bold 10px sans-serif'
+      ctx.textAlign = 'center'
+      ctx.fillText(winkActive ? this.winkDisplayText.toUpperCase() : 'WINK OK', 36, 17.5)
+
       ctx.fillStyle = this.state.mouthOpen ? 'rgba(255, 212, 100, 0.92)' : 'rgba(20, 14, 28, 0.72)'
       ctx.fillRect(w - 60, 5, 55, 18)
       ctx.fillStyle = this.state.mouthOpen ? '#121a14' : '#fff7ea'

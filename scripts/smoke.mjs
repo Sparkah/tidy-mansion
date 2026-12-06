@@ -309,90 +309,116 @@ try {
     throw new Error(`Expected fingertip pinch to pop exact bubble #4 (+1), got ${JSON.stringify(fingerPopRes)}`)
   }
 
-  // Test 1-4 Finger Tool Switching + Face Controls (Mouth Open -> Walk Forward, Mouth Close -> Stop, Head Turn -> Rotate)!
-  const faceHandTest = await page.evaluate(() => {
+  // Test Left/Right Eye Wink Tool Cycling, Natural Both-Eyes Blink Rejection, Wide Head-Aim Assist & Open Mouth Use Tool!
+  const faceCamTest = await page.evaluate(() => {
     const { game } = window.__game
-    const tools = []
-    for (const [f, t] of [
-      [2, 'hoover'],
-      [3, 'trash'],
-      [4, 'hands'],
-      [1, 'wipes'],
-    ]) {
-      game.hands.setSimulatedHand({
-        handVisible: true,
-        fingerCount: f,
-        justSelectedTool: t,
-        faceVisible: true,
-        mouthOpen: false,
-      })
-      game.step(0.016)
-      tools.push(game.activeTool)
+    game.setHandMode('air')
+    game.selectTool('wipes', false)
+
+    const stepHold = (patch, frames = 10) => {
+      game.hands.setSimulatedHand({ handVisible: false, faceVisible: true, mouthOpen: false, ...patch })
+      for (let i = 0; i < frames; i += 1) game.step(1 / 60)
+    }
+    // Clear initial wink cooldown
+    stepHold({ leftEyeClosed: 0.05, rightEyeClosed: 0.05 }, 40)
+
+    // 1) Natural Both-Eyes Blink must NOT switch tool!
+    const beforeNaturalBlink = game.activeTool
+    stepHold({ leftEyeClosed: 0.92, rightEyeClosed: 0.92 }, 10)
+    stepHold({ leftEyeClosed: 0.05, rightEyeClosed: 0.05 }, 16)
+    const afterNaturalBlink = game.activeTool
+
+    // 2) Right Eye Wink -> Next Tool (wipes -> hoover -> trash)
+    const winkTools = []
+    for (let k = 0; k < 2; k += 1) {
+      stepHold({ leftEyeClosed: 0.04, rightEyeClosed: 0.88 }, 10)
+      winkTools.push(game.activeTool)
+      stepHold({ leftEyeClosed: 0.04, rightEyeClosed: 0.04 }, 38)
     }
 
-    // 1) Test Head Left/Right + Up/Down rotation (and zero drift when centered)
+    // 3) Left Eye Wink -> Previous Tool (trash -> hoover -> wipes)
+    for (let k = 0; k < 2; k += 1) {
+      stepHold({ leftEyeClosed: 0.88, rightEyeClosed: 0.04 }, 10)
+      winkTools.push(game.activeTool)
+      stepHold({ leftEyeClosed: 0.04, rightEyeClosed: 0.04 }, 38)
+    }
+
+    // 4) Head Left/Right + Up/Down rotation
     game.cam.setPose(0, 1.4, 0, -0.05)
     const startYaw = game.cam.yaw
     const startPitch = game.cam.pitch
-    game.hands.setSimulatedHand({
-      handVisible: false,
-      faceVisible: true,
-      mouthOpen: false,
-      headTurnYaw: 0.7,
-      headTurnPitch: -0.5,
-    })
-    for (let i = 0; i < 20; i += 1) game.step(1 / 60)
+    stepHold({ headTurnYaw: 0.7, headTurnPitch: -0.5 }, 20)
     const afterHeadYaw = game.cam.yaw
     const afterHeadPitch = game.cam.pitch
 
-    // 2) Test Open Mouth -> Use Active Tool ([1] Wipes scrubbing remaining window stain) & Close Mouth -> Stop!
+    // 5) Wide Off-Center Head-Aim Assist test: aim 0.14 rad off-center from a small trash piece -> must still lock on!
+    game.selectTool('trash', false)
+    const tr = game.getRemainingTasks().trash[0]
+    game.focusTarget(tr.pos, 1.85)
+    game.cam.addLookDelta(0.14, 0.06) // intentionally slightly off-center!
+    stepHold({ headTurnYaw: 0, headTurnPitch: 0 }, 2)
+    const offCenterLockedTrash = game.lookTarget?.kind === 'trash'
+
+    // 6) Open Mouth -> Enlarged Scrub Area on Window Stain & Close Mouth -> Stop immediately!
     game.selectTool('wipes', false)
     const winStain = game.builtRoom.stainById.get('s_stain_win')
     game.focusTarget([-0.15, 1.78, -3.622], 1.75)
     const beforeMouthProg = winStain.progress
     const posBeforeMouth = game.cam.position.clone()
-    game.hands.setSimulatedHand({
-      handVisible: false,
-      faceVisible: true,
-      mouthOpen: true,
-      justOpenedMouth: true,
-      headTurnYaw: 0,
-      headTurnPitch: 0,
-    })
-    for (let i = 0; i < 24; i += 1) game.step(1 / 60)
+    stepHold({ mouthOpen: true, justOpenedMouth: true, headTurnYaw: 0, headTurnPitch: 0 }, 24)
     const afterOpenProg = winStain.progress
     const movedWhileMouthOpen = game.cam.position.distanceTo(posBeforeMouth)
 
     // Close mouth -> scrubbing must stop immediately!
-    game.hands.setSimulatedHand({
-      handVisible: false,
-      faceVisible: true,
-      mouthOpen: false,
-      headTurnYaw: 0,
-      headTurnPitch: 0,
-    })
-    for (let i = 0; i < 12; i += 1) game.step(1 / 60)
+    stepHold({ mouthOpen: false, headTurnYaw: 0, headTurnPitch: 0 }, 12)
     const afterCloseProg = winStain.progress
-    game.hands.setSimulatedHand(null)
 
     return {
-      tools,
+      beforeNaturalBlink,
+      afterNaturalBlink,
+      winkTools,
       yawDelta: Number((afterHeadYaw - startYaw).toFixed(3)),
       pitchDelta: Number((afterHeadPitch - startPitch).toFixed(3)),
+      offCenterLockedTrash,
       mouthScrubGain: Number((afterOpenProg - beforeMouthProg).toFixed(3)),
       closedScrubDrift: Number(Math.abs(afterCloseProg - afterOpenProg).toFixed(4)),
       movedWhileMouthOpen: Number(movedWhileMouthOpen.toFixed(4)),
     }
   })
-  console.log('smoke: Finger Tool Switching + Open Mouth Use Tool + Head Rotate test:', faceHandTest)
-  if (faceHandTest.tools.join(',') !== 'hoover,trash,hands,wipes') {
-    throw new Error(`Finger-count tool switching mismatch: ${JSON.stringify(faceHandTest)}`)
+  // Capture screenshot of the Face Aim Wide Reticle locked on the smudged window!
+  await page.evaluate(() => {
+    const { game } = window.__game
+    game.hands.setSimulatedHand({
+      handVisible: false,
+      faceVisible: true,
+      mouthOpen: true,
+      leftEyeClosed: 0.05,
+      rightEyeClosed: 0.05,
+      headTurnYaw: 0,
+      headTurnPitch: 0,
+    })
+    game.step(1 / 60)
+  })
+  await page.waitForTimeout(180)
+  await page.screenshot({ path: `${out}/05c-fp-face-cam-wide-aim.png` })
+  await page.evaluate(() => {
+    window.__game.game.hands.setSimulatedHand(null)
+  })
+  console.log('smoke: Eye Wink + Natural Blink Reject + Wide Aim + Open Mouth test:', faceCamTest)
+  if (faceCamTest.beforeNaturalBlink !== faceCamTest.afterNaturalBlink) {
+    throw new Error(`Natural both-eyes blink falsely switched tool: ${JSON.stringify(faceCamTest)}`)
   }
-  if (Math.abs(faceHandTest.yawDelta) < 0.08 || Math.abs(faceHandTest.pitchDelta) < 0.05) {
-    throw new Error(`Head L/R/U/D rotation test failed: ${JSON.stringify(faceHandTest)}`)
+  if (faceCamTest.winkTools.join(',') !== 'hoover,trash,hoover,wipes') {
+    throw new Error(`Left/Right Eye Wink tool cycling mismatch: ${JSON.stringify(faceCamTest)}`)
   }
-  if (faceHandTest.mouthScrubGain <= 0.05 || faceHandTest.closedScrubDrift > 0.001 || faceHandTest.movedWhileMouthOpen > 0.001) {
-    throw new Error(`Open Mouth = Use Tool test failed: ${JSON.stringify(faceHandTest)}`)
+  if (!faceCamTest.offCenterLockedTrash) {
+    throw new Error(`Wide Head-Aim Assist failed to lock onto off-center trash: ${JSON.stringify(faceCamTest)}`)
+  }
+  if (Math.abs(faceCamTest.yawDelta) < 0.08 || Math.abs(faceCamTest.pitchDelta) < 0.05) {
+    throw new Error(`Head L/R/U/D rotation test failed: ${JSON.stringify(faceCamTest)}`)
+  }
+  if (faceCamTest.mouthScrubGain <= 0.1 || faceCamTest.closedScrubDrift > 0.001 || faceCamTest.movedWhileMouthOpen > 0.001) {
+    throw new Error(`Open Mouth = Use Tool test failed: ${JSON.stringify(faceCamTest)}`)
   }
 
   // Finish popping the Bubble Wrap -> bin it, then focus & pop half of the Rainbow Silicone Pop-It!

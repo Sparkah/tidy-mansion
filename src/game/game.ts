@@ -253,11 +253,11 @@ export class Game {
   private handModeBanner(mode: HandControlMode): string {
     switch (mode) {
       case 'air':
-        return 'Air-Clean: 1–4 Fingers = Switch Tool · Open Mouth = Use Tool · Turn/Tilt Head = Look!'
+        return 'Face Aim: Left/Right Eye Wink = Switch Tool · Open Mouth = Use Tool · Head L/R/U/D = Look!'
       case 'finger':
-        return 'Finger Pop: Point Finger to Aim · Open Mouth or Pinch = Pop Exact Bubble · 1–4 Fingers = Tools!'
+        return 'Finger Pop: Point Finger to Aim · Open Mouth or Pinch = Pop Exact Bubble · Wink L/R = Tools!'
       case 'hybrid':
-        return 'Hybrid Cam: 1–4 Fingers = Switch Tool · Open Mouth = Use Tool · Head L/R/U/D = Look!'
+        return 'Hybrid Cam: Left/Right Eye Wink = Switch Tool · Open Mouth = Use Tool · Head L/R/U/D = Look!'
     }
   }
 
@@ -594,14 +594,17 @@ export class Game {
     this.lookTarget = null
     if (!this.builtRoom) return
 
+    const camOn = this.hands.state.enabled
+    const fingerAim = this.hands.usesFingertipCursor
     if (this.hands.usesFingertipCursor) {
       this.aimNdc.set(this.hands.state.ndcX, this.hands.state.ndcY)
     } else {
       this.aimNdc.set(0, 0)
     }
 
+    const baseReach = CONFIG.player.reach + (camOn ? 1.15 : 0)
     this.raycaster.setFromCamera(this.aimNdc, this.cam.camera)
-    this.raycaster.far = CONFIG.player.reach + 1.2
+    this.raycaster.far = baseReach + 1.25
 
     const targets: THREE.Object3D[] = []
     for (const s of this.builtRoom.stains) if (!s.cleaned) targets.push(s.mesh)
@@ -621,82 +624,282 @@ export class Game {
     if (this.rules.isRoomClean) targets.push(this.builtRoom.doorHitMesh)
 
     const hits = this.raycaster.intersectObjects(targets, false)
-    if (hits.length === 0) return
+    if (hits.length > 0) {
+      const pickBest = (): THREE.Intersection => {
+        if (this.heldItemId || this.heldPoppableId) {
+          const zHit = hits.find(h => h.object.userData?.kind === 'zone' && h.distance <= baseReach + 0.65)
+          if (zHit) return zHit
+        }
+        if (this.activeTool === 'hands' || fingerAim) {
+          const bHit = hits.find(h => h.object.userData?.kind === 'bubble' && h.distance <= baseReach)
+          if (bHit) return bHit
+        }
+        if (this.activeTool === 'wipes') {
+          const sHit = hits.find(h => h.object.userData?.kind === 'stain' && h.distance <= baseReach)
+          if (sHit) return sHit
+        }
+        if (this.activeTool === 'hoover') {
+          const dHit = hits.find(h => h.object.userData?.kind === 'dust' && h.distance <= baseReach + 0.85)
+          if (dHit) return dHit
+        }
+        if (this.activeTool === 'trash') {
+          const tHit = hits.find(
+            h => (h.object.userData?.kind === 'trash' || h.object.userData?.kind === 'poppable') && h.distance <= baseReach,
+          )
+          if (tHit) return tHit
+        }
+        const closeBubble = hits.find(h => h.object.userData?.kind === 'bubble' && h.distance <= baseReach)
+        if (closeBubble) return closeBubble
+        return hits[0]
+      }
 
-    const pickBest = (): THREE.Intersection => {
-      if (this.heldItemId || this.heldPoppableId) {
-        const zHit = hits.find(h => h.object.userData?.kind === 'zone' && h.distance <= CONFIG.player.reach + 0.6)
-        if (zHit) return zHit
+      const best = pickBest()
+      if (best.distance <= baseReach + 0.9) {
+        const ud = best.object.userData
+        if (ud?.kind) {
+          switch (ud.kind) {
+            case 'stain':
+              this.lookTarget = {
+                kind: 'stain',
+                id: ud.stainId,
+                point: best.point.clone(),
+                uv: best.uv ? best.uv.clone() : new THREE.Vector2(0.5, 0.5),
+                dist: best.distance,
+              }
+              break
+            case 'dust':
+              this.lookTarget = { kind: 'dust', id: ud.dustId, point: best.point.clone(), dist: best.distance }
+              break
+            case 'trash':
+              this.lookTarget = { kind: 'trash', id: ud.trashId, point: best.point.clone(), dist: best.distance }
+              break
+            case 'fix':
+              this.lookTarget = { kind: 'fix', id: ud.fixId, point: best.point.clone(), dist: best.distance }
+              break
+            case 'bubble':
+              this.lookTarget = {
+                kind: 'bubble',
+                popId: ud.popId,
+                bubbleIndex: ud.bubbleIndex,
+                point: best.point.clone(),
+                dist: best.distance,
+              }
+              break
+            case 'poppable':
+              this.lookTarget = { kind: 'poppable', popId: ud.popId, point: best.point.clone(), dist: best.distance }
+              break
+            case 'item':
+              this.lookTarget = { kind: 'item', id: ud.itemId, point: best.point.clone(), dist: best.distance }
+              break
+            case 'zone':
+              this.lookTarget = { kind: 'zone', id: ud.zoneId, point: best.point.clone(), dist: best.distance }
+              break
+            case 'door':
+              this.lookTarget = { kind: 'door', point: best.point.clone(), dist: best.distance }
+              break
+          }
+        }
       }
-      if (this.activeTool === 'hands' || this.hands.usesFingertipCursor) {
-        const bHit = hits.find(h => h.object.userData?.kind === 'bubble' && h.distance <= CONFIG.player.reach)
-        if (bHit) return bHit
-      }
-      if (this.activeTool === 'wipes') {
-        const sHit = hits.find(h => h.object.userData?.kind === 'stain' && h.distance <= CONFIG.player.reach)
-        if (sHit) return sHit
-      }
-      if (this.activeTool === 'hoover') {
-        const dHit = hits.find(h => h.object.userData?.kind === 'dust' && h.distance <= CONFIG.player.reach + 0.8)
-        if (dHit) return dHit
-      }
-      if (this.activeTool === 'trash') {
-        const tHit = hits.find(
-          h => (h.object.userData?.kind === 'trash' || h.object.userData?.kind === 'poppable') && h.distance <= CONFIG.player.reach,
-        )
-        if (tHit) return tHit
-      }
-      const closeBubble = hits.find(h => h.object.userData?.kind === 'bubble' && h.distance <= CONFIG.player.reach)
-      if (closeBubble) return closeBubble
-      return hits[0]
     }
 
-    const best = pickBest()
-    if (best.distance > CONFIG.player.reach + 0.9) return
-    const ud = best.object.userData
-    if (!ud?.kind) return
+    // Wide magnetic Head-Aim Assist zone (enlarged applied area in Cam Mode so small objects are effortless to target!)
+    if (!fingerAim && (camOn || !this.lookTarget)) {
+      const matchesActive = (t: LookTarget | null): boolean => {
+        if (!t) return false
+        if (this.heldItemId || this.heldPoppableId) return t.kind === 'zone'
+        if (this.activeTool === 'wipes') return t.kind === 'stain'
+        if (this.activeTool === 'hoover') return t.kind === 'dust'
+        if (this.activeTool === 'trash') return t.kind === 'trash' || t.kind === 'poppable'
+        return t.kind === 'bubble' || t.kind === 'item' || t.kind === 'fix' || t.kind === 'door'
+      }
+      if (!this.lookTarget || (camOn && !matchesActive(this.lookTarget))) {
+        const assist = this.findAimAssistTarget(baseReach, camOn ? 0.24 : 0.055, camOn)
+        if (assist && (!this.lookTarget || matchesActive(assist))) {
+          this.lookTarget = assist
+        }
+      }
+    }
+  }
 
-    switch (ud.kind) {
-      case 'stain':
-        this.lookTarget = {
+  /**
+   * Screen-space magnetic cone search around the reticle.
+   * Makes head-aiming in Face Cam mode super comfortable on small trash, mugs, fixes, dust piles, stains, and bubble domes.
+   */
+  private findAimAssistTarget(maxReach: number, ndcRadius: number, camOn: boolean): LookTarget | null {
+    if (!this.builtRoom) return null
+    const camPos = this.cam.camera.position
+    const proj = new THREE.Vector3()
+    const worldPt = new THREE.Vector3()
+    const best: { score: number; target: LookTarget } = { score: Infinity, target: null as unknown as LookTarget }
+
+    const consider = (
+      pos: THREE.Vector3,
+      reachLimit: number,
+      radiusBoost: number,
+      priorityBonus: number,
+      build: (dist: number) => LookTarget,
+    ) => {
+      const dist = camPos.distanceTo(pos)
+      if (dist > reachLimit) return
+      proj.copy(pos).project(this.cam.camera)
+      if (proj.z < -1 || proj.z > 1) return
+      const screenDist = Math.hypot(proj.x - this.aimNdc.x, proj.y - this.aimNdc.y)
+      const limit = ndcRadius + radiusBoost
+      if (screenDist > limit) return
+      const score = screenDist - priorityBonus + dist * 0.015
+      if (score < best.score) {
+        best.score = score
+        best.target = build(dist)
+      }
+    }
+
+    const carrying = Boolean(this.heldItemId || this.heldPoppableId)
+
+    // 1. Drop Zones (top priority when carrying a prop or Pop-It)
+    if (carrying) {
+      for (const z of this.builtRoom.zones) {
+        z.hitMesh.getWorldPosition(worldPt)
+        consider(worldPt, maxReach + 0.85, 0.08, 0.14, dist => ({
+          kind: 'zone',
+          id: z.def.id,
+          point: worldPt.clone(),
+          dist,
+        }))
+      }
+    }
+
+    // 2. Washable Stains (sample center + corners so wide stains/windows lock easily!)
+    for (const s of this.builtRoom.stains) {
+      if (s.cleaned) continue
+      const bonus = this.activeTool === 'wipes' ? 0.12 : 0
+      const hw = s.def.size[0] * 0.34
+      const hh = s.def.size[1] * 0.34
+      const samples: readonly [number, number, number, number][] = [
+        [0, 0, 0.5, 0.5],
+        [-hw, -hh, 0.18, 0.18],
+        [hw, -hh, 0.82, 0.18],
+        [-hw, hh, 0.18, 0.82],
+        [hw, hh, 0.82, 0.82],
+      ]
+      for (const [lx, ly, u, v] of samples) {
+        worldPt.set(lx, ly, 0).applyMatrix4(s.mesh.matrixWorld)
+        consider(worldPt, maxReach + 0.35, 0.06, bonus, dist => ({
           kind: 'stain',
-          id: ud.stainId,
-          point: best.point.clone(),
-          uv: best.uv ? best.uv.clone() : new THREE.Vector2(0.5, 0.5),
-          dist: best.distance,
-        }
-        break
-      case 'dust':
-        this.lookTarget = { kind: 'dust', id: ud.dustId, point: best.point.clone(), dist: best.distance }
-        break
-      case 'trash':
-        this.lookTarget = { kind: 'trash', id: ud.trashId, point: best.point.clone(), dist: best.distance }
-        break
-      case 'fix':
-        this.lookTarget = { kind: 'fix', id: ud.fixId, point: best.point.clone(), dist: best.distance }
-        break
-      case 'bubble':
-        this.lookTarget = {
-          kind: 'bubble',
-          popId: ud.popId,
-          bubbleIndex: ud.bubbleIndex,
-          point: best.point.clone(),
-          dist: best.distance,
-        }
-        break
-      case 'poppable':
-        this.lookTarget = { kind: 'poppable', popId: ud.popId, point: best.point.clone(), dist: best.distance }
-        break
-      case 'item':
-        this.lookTarget = { kind: 'item', id: ud.itemId, point: best.point.clone(), dist: best.distance }
-        break
-      case 'zone':
-        this.lookTarget = { kind: 'zone', id: ud.zoneId, point: best.point.clone(), dist: best.distance }
-        break
-      case 'door':
-        this.lookTarget = { kind: 'door', point: best.point.clone(), dist: best.distance }
-        break
+          id: s.def.id,
+          point: worldPt.clone(),
+          uv: new THREE.Vector2(u, v),
+          dist,
+        }))
+      }
     }
+
+    // 3. Dust Piles / Cobwebs (wide nozzle cone!)
+    for (const d of this.builtRoom.dusts) {
+      if (d.cleaned) continue
+      d.hitMesh.getWorldPosition(worldPt)
+      const bonus = this.activeTool === 'hoover' ? 0.12 : 0
+      consider(worldPt, maxReach + 0.95, 0.05, bonus, dist => ({
+        kind: 'dust',
+        id: d.def.id,
+        point: worldPt.clone(),
+        dist,
+      }))
+    }
+
+    // 4. Trash Pieces
+    for (const t of this.builtRoom.trash) {
+      if (t.collected) continue
+      t.hitMesh.getWorldPosition(worldPt)
+      const bonus = this.activeTool === 'trash' ? 0.11 : 0
+      consider(worldPt, maxReach + 0.35, 0.04, bonus, dist => ({
+        kind: 'trash',
+        id: t.def.id,
+        point: worldPt.clone(),
+        dist,
+      }))
+    }
+
+    // 5. Little Room Fixes (paintings, lamps, curtains, stools)
+    for (const f of this.builtRoom.fixes) {
+      if (f.fixed) continue
+      f.hitMesh.getWorldPosition(worldPt)
+      const bonus = this.activeTool === 'hands' ? 0.09 : 0.03
+      consider(worldPt, maxReach + 0.4, 0.05, bonus, dist => ({
+        kind: 'fix',
+        id: f.def.id,
+        point: worldPt.clone(),
+        dist,
+      }))
+    }
+
+    // 6. Floor Props to Tidy
+    if (!carrying) {
+      for (const it of this.items) {
+        if (it.state !== 'floor') continue
+        it.hitMesh.getWorldPosition(worldPt)
+        const bonus = this.activeTool === 'hands' ? 0.1 : 0
+        consider(worldPt, maxReach + 0.35, 0.04, bonus, dist => ({
+          kind: 'item',
+          id: it.def.id,
+          point: worldPt.clone(),
+          dist,
+        }))
+      }
+    }
+
+    // 7. Poppables: ready-to-bin/shelve pads AND local-reticle bubble dome assist in Head-Aim Cam Mode
+    for (const p of this.builtRoom.poppables) {
+      if (p.state === 'ready') {
+        p.bodyHitMesh.getWorldPosition(worldPt)
+        const bonus =
+          (p.def.target === 'trash' && this.activeTool === 'trash') ||
+          (p.def.target !== 'trash' && this.activeTool === 'hands')
+            ? 0.11
+            : 0.02
+        consider(worldPt, maxReach + 0.35, 0.04, bonus, dist => ({
+          kind: 'poppable',
+          popId: p.def.id,
+          point: worldPt.clone(),
+          dist,
+        }))
+      } else if (p.state === 'unpopped' && camOn) {
+        // Only snap onto a bubble dome directly under the tight inner reticle ring (0.10 NDC) — keeps exact-bubble rule!
+        const bonus = this.activeTool === 'hands' ? 0.11 : 0
+        for (const c of p.cells) {
+          if (c.popped) continue
+          c.hitMesh.getWorldPosition(worldPt)
+          const dist = camPos.distanceTo(worldPt)
+          if (dist > maxReach) continue
+          proj.copy(worldPt).project(this.cam.camera)
+          if (proj.z < -1 || proj.z > 1) continue
+          const screenDist = Math.hypot(proj.x - this.aimNdc.x, proj.y - this.aimNdc.y)
+          if (screenDist > 0.105) continue
+          const score = screenDist - bonus + dist * 0.015
+          if (score < best.score) {
+            best.score = score
+            best.target = {
+              kind: 'bubble',
+              popId: p.def.id,
+              bubbleIndex: c.index,
+              point: worldPt.clone(),
+              dist,
+            }
+          }
+        }
+      }
+    }
+
+    // 8. Unlocked Mansion Door
+    if (this.rules.isRoomClean) {
+      this.builtRoom.doorHitMesh.getWorldPosition(worldPt)
+      consider(worldPt, maxReach + 1.0, 0.08, 0.05, dist => ({
+        kind: 'door',
+        point: worldPt.clone(),
+        dist,
+      }))
+    }
+
+    return best.score < Infinity ? best.target : null
   }
 
   private handlePrimaryPress(): void {
@@ -957,13 +1160,23 @@ export class Game {
       this.audio.setHooverActive(false)
       if (target?.kind === 'stain') {
         // When wiping hands-free with Open Mouth, sweep in a smooth circular sponge motion around the crosshair
-        const u = mouthHold && !this.lmbHeld
-          ? THREE.MathUtils.clamp(target.uv.x + Math.cos(this.time * 9.5) * 0.13, 0.04, 0.96)
+        const wideCam = hand.enabled && (mouthHold || !this.lmbHeld)
+        const u = wideCam
+          ? THREE.MathUtils.clamp(target.uv.x + Math.cos(this.time * 9.2) * 0.21, 0.04, 0.96)
           : target.uv.x
-        const v = mouthHold && !this.lmbHeld
-          ? THREE.MathUtils.clamp(target.uv.y + Math.sin(this.time * 9.5) * 0.11, 0.04, 0.96)
+        const v = wideCam
+          ? THREE.MathUtils.clamp(target.uv.y + Math.sin(this.time * 9.2) * 0.19, 0.04, 0.96)
           : target.uv.y
-        this.scrubStainById(target.id, u, v, dt * (mouthHold ? 1.25 : 1), target.point)
+        this.scrubStainById(target.id, u, v, dt * (wideCam ? 1.48 : 1), target.point, wideCam ? 1.75 : 1.15)
+        // Enlarged applied area in Cam Mode: also splash soapy water onto any immediately adjacent stain within 1.25m
+        if (wideCam) {
+          for (const other of this.builtRoom.stains) {
+            if (other.cleaned || other.def.id === target.id) continue
+            if (other.mesh.position.distanceTo(target.point) <= 1.25) {
+              this.scrubStainById(other.def.id, 0.5, 0.5, dt * 0.7, other.mesh.position, 1.65)
+            }
+          }
+        }
         return true
       }
       return true
@@ -971,8 +1184,31 @@ export class Game {
 
     if (this.activeTool === 'hoover') {
       this.audio.setHooverActive(true)
+      const wideCam = hand.enabled && (mouthHold || !this.lmbHeld)
       if (target?.kind === 'dust') {
-        this.vacuumDustById(target.id, dt)
+        this.vacuumDustById(target.id, dt * (wideCam ? 1.45 : 1.0))
+        // Enlarged vacuum cone in Cam Mode: suck up nearby dust bunnies within 1.45m of the nozzle focus!
+        if (wideCam) {
+          for (const d of this.builtRoom.dusts) {
+            if (d.cleaned || d.def.id === target.id) continue
+            if (d.group.position.distanceTo(target.point) <= 1.45) {
+              this.vacuumDustById(d.def.id, dt * 1.15)
+            }
+          }
+        }
+      } else if (wideCam) {
+        // Even without direct crosshair center hit, pull any dust pile inside the wide head-aim cone within reach!
+        const camPos = this.cam.camera.position
+        const proj = new THREE.Vector3()
+        const maxR = CONFIG.player.reach + 1.5
+        for (const d of this.builtRoom.dusts) {
+          if (d.cleaned) continue
+          if (camPos.distanceTo(d.group.position) > maxR) continue
+          proj.copy(d.group.position).project(this.cam.camera)
+          if (proj.z >= -1 && proj.z <= 1 && Math.hypot(proj.x, proj.y) <= 0.28) {
+            this.vacuumDustById(d.def.id, dt * 1.25)
+          }
+        }
       }
       return true
     }
@@ -994,11 +1230,21 @@ export class Game {
     return false
   }
 
-  scrubStainById(stainId: string, u: number, v: number, dt: number, hitWorld?: THREE.Vector3): boolean {
+  scrubStainById(
+    stainId: string,
+    u: number,
+    v: number,
+    dt: number,
+    hitWorld?: THREE.Vector3,
+    areaScale?: number,
+  ): boolean {
     const stain = this.builtRoom?.stainById.get(stainId)
     if (!stain || stain.cleaned) return false
 
-    const res = stain.scrubAt(u, v, dt, CONFIG.tools.scrubPower)
+    const camWide = this.hands.state.enabled
+    const effectiveArea = areaScale ?? (camWide ? 1.75 : 1.15)
+    const finishThresh = camWide ? Math.min(CONFIG.tools.stainAutoFinish, 0.78) : CONFIG.tools.stainAutoFinish
+    const res = stain.scrubAt(u, v, dt, CONFIG.tools.scrubPower, effectiveArea, finishThresh)
     const worldPt = hitWorld ?? stain.mesh.position.clone()
 
     if (Math.random() < 0.65) this.fx.foam(worldPt, 3)
@@ -1068,6 +1314,20 @@ export class Game {
     const streak = rew.combo > 1 ? ` ×${rew.combo}` : ''
     this.hooks.popup(`+${rew.points} BAGGED!${streak}`, this.project(startWorld), 'score')
     this.checkRoomCompletedEffects(rew.roomComplete)
+
+    // Enlarged pickup area in Cam Mode: also sweep up immediately adjacent trash within 1.0m!
+    if (this.hands.state.enabled && this.builtRoom) {
+      for (const extra of this.builtRoom.trash) {
+        if (extra.collected || extra.def.id === trashId) continue
+        if (extra.group.position.distanceTo(startWorld) <= 1.0) {
+          extra.collect(bagTip)
+          this.fx.burst(extra.group.position.clone().setY(0.18), '#ffd35c', 8, 3.2)
+          const extraRew = this.rules.recordTrashBagged()
+          this.hooks.popup(`+${extraRew.points} BAGGED!`, this.project(extra.group.position), 'score')
+          this.checkRoomCompletedEffects(extraRew.roomComplete)
+        }
+      }
+    }
     return true
   }
 
@@ -1464,20 +1724,19 @@ export class Game {
       this.handlePrimaryPress()
     }
 
-    // Discrete webcam hand events (1-4 Fingers -> Switch Tool; 5 Fingers -> Dirt Sense; Pinch -> Exact Click/Pop)
+    // Discrete Face Eye-Wink Tool Cycling: Left Eye Wink = Prev Tool, Right Eye Wink = Next Tool!
+    if (hand.enabled && hand.faceVisible && hand.justWinkedToolDelta !== 0) {
+      this.audio.unlock()
+      const idx = TOOLS_ORDER.indexOf(this.activeTool)
+      const nextIdx = (idx + hand.justWinkedToolDelta + TOOLS_ORDER.length) % TOOLS_ORDER.length
+      const nextTool = TOOLS_ORDER[nextIdx]
+      this.selectTool(nextTool)
+      const dirLabel = hand.justWinkedToolDelta < 0 ? 'Left Wink ←' : 'Right Wink →'
+      this.hooks.banner(`${dirLabel} ${TOOL_FRIENDLY_NAME[nextTool]}!`)
+    }
+
+    // Optional Hand events (Finger Pop / Hybrid modes only: Pinch -> Exact Click/Pop)
     if (hand.enabled && hand.handVisible) {
-      if (hand.justSelectedTool && hand.justSelectedTool !== this.activeTool) {
-        this.selectTool(hand.justSelectedTool)
-        const num =
-          hand.justSelectedTool === 'wipes'
-            ? 1
-            : hand.justSelectedTool === 'hoover'
-              ? 2
-              : hand.justSelectedTool === 'trash'
-                ? 3
-                : 4
-        this.hooks.banner(`${num} Finger${num > 1 ? 's' : ''} → ${TOOL_FRIENDLY_NAME[hand.justSelectedTool]}!`)
-      }
       if (hand.justTriggeredSense) this.triggerSense()
       if (hand.justPinched) this.handleHandPinchPress()
     }
@@ -1717,8 +1976,8 @@ export class Game {
           title: s.def.label,
           action: camOn
             ? wrong
-              ? 'Show 1 Finger [Wipes], then Open Mouth to Scrub'
-              : 'Open Mouth (or Wave / Click) to Scrub Clean'
+              ? 'Wink L/R to [Wipes], then Open Mouth to Scrub'
+              : 'Open Mouth (or Hold Click) to Scrub Clean'
             : wrong
               ? 'Switch to [1] Wipes & Hold Click to Wash'
               : 'Hold Click to Scrub Clean',
@@ -1735,7 +1994,7 @@ export class Game {
           title: d.def.label,
           action: camOn
             ? wrong
-              ? 'Show 2 Fingers [Hoover], then Open Mouth to Vacuum'
+              ? 'Wink L/R to [Hoover], then Open Mouth to Vacuum'
               : 'Open Mouth (or Hold Click) to Hoover Up'
             : wrong
               ? 'Switch to [2] Hoover & Hold Click to Vacuum'
@@ -1753,8 +2012,8 @@ export class Game {
           title: tr.def.label,
           action: camOn
             ? wrong
-              ? 'Show 3 Fingers [Trash] & Open Mouth (or Pinch) to Bag'
-              : 'Open Mouth (or Pinch / Click) to Bag Trash'
+              ? 'Wink L/R to [Trash Bag], then Open Mouth to Bag'
+              : 'Open Mouth (or Click) to Bag Trash'
             : wrong
               ? 'Press [3] Trash Bag or [E] to Bag'
               : 'Click to Bag Trash',
@@ -1768,7 +2027,7 @@ export class Game {
         if (!f || f.fixed) return null
         return {
           title: f.def.label,
-          action: camOn ? `Open Mouth, Pinch or Click — ${f.def.actionLabel}` : `Click or Press [E] — ${f.def.actionLabel}`,
+          action: camOn ? `Open Mouth or Click — ${f.def.actionLabel}` : `Click or Press [E] — ${f.def.actionLabel}`,
           progress: null,
           wrongTool: false,
         }
@@ -1785,7 +2044,7 @@ export class Game {
             title: `${pop.def.label} (${pop.poppedCount}/${pop.totalBubbles} popped)`,
             action: wrong
               ? camOn
-                ? `Show 4 Fingers [Hands] & Open Mouth to Pop (${pop.remainingBubbles} left)`
+                ? `Wink L/R to [Hands] & Open Mouth to Pop (${pop.remainingBubbles} left)`
                 : `Press [4] Hands or [E] to Pop (${pop.remainingBubbles} left before ${verb})`
               : onExactBubble
                 ? camOn
@@ -1805,8 +2064,8 @@ export class Game {
               title: `${pop.def.label} (All 9 Popped!)`,
               action: camOn
                 ? wrong
-                  ? 'Show 3 Fingers [Trash] & Open Mouth to Bin'
-                  : 'Open Mouth or Pinch to Bin Popped Wrap'
+                  ? 'Wink L/R to [Trash Bag] & Open Mouth to Bin'
+                  : 'Open Mouth to Bin Popped Wrap'
                 : wrong
                   ? 'Press [3] Trash Bag or [E] to Bin'
                   : 'Click to Bin Popped Bubble Wrap',
@@ -1821,8 +2080,8 @@ export class Game {
             title: `${pop.def.label} (All 9 Popped!)`,
             action: camOn
               ? wrong
-                ? `Show 4 Fingers [Hands] & Open Mouth for ${pop.def.targetLabel}`
-                : `Open Mouth or Pinch to Pick Up for ${pop.def.targetLabel}`
+                ? `Wink L/R to [Hands] & Open Mouth for ${pop.def.targetLabel}`
+                : `Open Mouth to Pick Up for ${pop.def.targetLabel}`
               : wrong
                 ? `Press [4] Hands or [E] to Carry to ${pop.def.targetLabel}`
                 : `Click to Pick Up for ${pop.def.targetLabel}`,
@@ -1843,8 +2102,8 @@ export class Game {
           title: `${m.label} → ${m.zoneLabel}`,
           action: camOn
             ? wrong
-              ? 'Show 4 Fingers [Hands] & Open Mouth to Pick Up'
-              : 'Open Mouth or Pinch to Pick Up & Organize'
+              ? 'Wink L/R to [Hands] & Open Mouth to Pick Up'
+              : 'Open Mouth to Pick Up & Organize'
             : wrong
               ? 'Press [4] Hands or [E] to Pick Up'
               : 'Click to Pick Up & Organize',
